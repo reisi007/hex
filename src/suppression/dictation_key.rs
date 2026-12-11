@@ -185,7 +185,10 @@ pub(super) unsafe extern "C" fn dictation_key_callback(
             code,
             down,
             crate::labs::microphone_key(),
-            crate::shortcut_pause::suspended(),
+            crate::shortcut_pause::suspended()
+                || crate::app_blacklist::start_held_back(
+                    crate::app_blacklist::dictation_recording(),
+                ),
             crate::app_settings::hotkey_capture_active(),
             is_hexs_press(context, code, flags),
         );

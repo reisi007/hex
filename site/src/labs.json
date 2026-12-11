@@ -699,17 +699,6 @@
       "title": "Upcoming meetings in menu bar"
     },
     {
-      "added": "2026-12-14",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "hide-unanswered-invites",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Leave calendar invitations you haven't replied to out of upcoming meetings, reminders, and call matching.",
-      "title": "Hide unanswered invitations"
-    },
-    {
       "added": "2026-11-09",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",
@@ -1302,73 +1291,15 @@
       "title": "Only my languages"
     },
     {
-      "added": "2026-12-14",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "toggle-stop-immediately",
+      "added": "2026-12-11",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "app-blacklist",
       "oses": [
         "macos"
       ],
-      "summary": "Stop listening when you press the shortcut again. Text can appear sooner, but pressing too early can cut off your last word.",
-      "title": "Stop immediately in Toggle mode"
-    },
-    {
-      "added": "2026-12-14",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "meeting-exclude-dictation",
-      "oses": [
-        "macos",
-        "windows"
-      ],
-      "summary": "While a meeting records, Hex leaves your microphone out of it while you dictate. The call's audio keeps recording.",
-      "title": "Leave dictation out of meetings"
-    },
-    {
-      "added": "2026-12-17",
-      "group": "models",
-      "groupTitle": "Models",
-      "id": "windows-proxy-sign-in",
-      "oses": [
-        "windows"
-      ],
-      "summary": "When your network's proxy asks for a sign-in, Hex signs in with your Windows account so model downloads get through.",
-      "title": "Sign in to proxies with Windows"
-    },
-    {
-      "added": "2026-12-18",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "local-ocr",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Read text from the focused window screenshot with local OCR and add it as dictation context",
-      "title": "Read text from screen"
-    },
-    {
-      "added": "2026-12-18",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "meeting-pause",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Adds Pause to the recording capsule. While paused, Hex leaves out your microphone and the call's audio, and Resume carries on in the same meeting.",
-      "title": "Pause meeting recordings"
-    },
-    {
-      "added": "2026-12-18",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "meeting-import-cli",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Adds hex meetings import, so scripts and Shortcuts can turn an audio file into a meeting, as Import audio… does.",
-      "title": "Import audio from the command line"
+      "summary": "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else",
+      "title": "Dictation blacklist"
     }
   ]
 }

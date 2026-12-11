@@ -395,6 +395,9 @@ impl Feature {
                 "Read text from the focused window screenshot with local OCR and add it as dictation context. On Linux this works on X11, Sway 1.12+ or compatible wlroots, and KDE; GNOME, Hyprland, Niri, and unknown desktops are unsupported. On macOS, this requires Screen Recording permission"
             }
             Self::KeyboardShortcuts => "List available shortcuts.",
+            Self::AppBlacklist => {
+                "In the apps you choose (labs.app_blacklist_apps), the dictation shortcut does nothing and its key goes to the app instead; dictation works as usual everywhere else, other shortcuts still work there, and a dictation already recording is never cancelled (macOS)"
+            }
         }
     }
 }
