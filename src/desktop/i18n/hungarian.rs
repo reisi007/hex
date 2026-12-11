@@ -136,7 +136,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Only in", "Csak ebben:"),
     ("Every app", "Minden alkalmazásban"),
     ("Dictation blacklist", "Diktálási blokkolólista"),
-    ("Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else", "Válassza ki azokat az alkalmazásokat, amelyekben a diktálási billentyűparancs nem csinál semmit, így a billentyű az övék marad. A diktálás mindenhol máshol a megszokott módon működik"),
+    ("Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else. On Wayland, the desktop consumes the shortcut instead of passing the key to the app", "Válassza ki azokat az alkalmazásokat, amelyekben a diktálási billentyűparancs nem csinál semmit, így a billentyű az övék marad. A diktálás mindenhol máshol a megszokott módon működik. Wayland esetében az asztali környezet veszi át a billentyűparancsot, ahelyett hogy továbbadná a billentyűt az alkalmazásnak."),
     ("Except in", "Kivéve:"),
     ("Add a speech model file without copying it, so several accounts can share one file", "Beszédmodell-fájl hozzáadása másolás nélkül, hogy több fiók is megoszthasson egy fájlt"),
     ("Turn off the mic when not dictating", "A mikrofon kikapcsolása diktáláson kívül"),

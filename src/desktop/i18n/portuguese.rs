@@ -144,7 +144,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Only in", "Só em"),
     ("Every app", "Qualquer app"),
     ("Dictation blacklist", "Lista de bloqueio do ditado"),
-    ("Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else", "Escolha os apps em que o atalho de ditado não faz nada, para que a tecla fique com eles. O ditado funciona como sempre em qualquer outro lugar"),
+    ("Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else. On Wayland, the desktop consumes the shortcut instead of passing the key to the app", "Escolha os apps em que o atalho de ditado não faz nada, para que a tecla fique com eles. O ditado funciona como sempre em qualquer outro lugar. No Wayland, a área de trabalho consome o atalho em vez de passar a tecla para o aplicativo."),
     ("Except in", "Exceto em"),
     ("Add a speech model file without copying it, so several accounts can share one file", "Adiciona um arquivo de modelo de voz sem copiá-lo, para que várias contas compartilhem um só arquivo"),
     ("Stop when the call ends", "Parar quando a chamada terminar"),

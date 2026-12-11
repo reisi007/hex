@@ -425,6 +425,17 @@ window's app ID, which Hex names by its `.desktop` entry
 (`google-chrome-stable`, `firefox`). GNOME and KDE don't report it, so the
 Global mode applies there.
 
+With **Labs › Dictation blacklist** on (`labs.app_blacklist`, off by
+default), the dictation shortcut starts nothing in the apps you choose
+(`labs.app_blacklist_apps`), exactly as on macOS and Windows: other shortcuts
+still work there, and a dictation already recording still finishes. The
+focused app is read the same way modes read it, so on X11 the dictation
+grabs come off while a listed app is in front and the key reaches the app
+itself. On Wayland the desktop delivers the shortcut to Hex rather than the
+app, so there the start is held back but the key is consumed by the desktop
+instead of reaching the app. Where the desktop reports no focused app
+(GNOME, KDE), the app is unknown and dictation works as usual there.
+
 Website rules read the focused page's address through AT-SPI, the desktop
 accessibility bus, on X11 and Wayland. Firefox exposes it whenever the
 accessibility bus is running. Chrome and other Chromium browsers expose it
