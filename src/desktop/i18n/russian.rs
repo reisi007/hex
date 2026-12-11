@@ -141,7 +141,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Only in", "Только в"),
     ("Every app", "Любое приложение"),
     ("Dictation blacklist", "Чёрный список диктовки"),
-    ("Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else", "Выберите приложения, в которых сочетание для диктовки ничего не делает, чтобы клавиша оставалась у них. Везде в остальных местах диктовка работает как обычно"),
+    ("Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else. On Wayland, the desktop consumes the shortcut instead of passing the key to the app", "Выберите приложения, в которых сочетание для диктовки ничего не делает, чтобы клавиша оставалась у них. Везде в остальных местах диктовка работает как обычно. В Wayland рабочий стол перехватывает сочетание, вместо того чтобы передать клавишу приложению."),
     ("Except in", "Кроме"),
     ("Add a speech model file without copying it, so several accounts can share one file", "Добавляет файл модели речи без копирования, чтобы несколько учётных записей могли использовать один файл"),
     ("Turn off the mic when not dictating", "Выключать микрофон вне диктовки"),

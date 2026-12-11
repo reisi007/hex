@@ -74,18 +74,25 @@ impl CallbackState {
             && self.holds(&self.binding)
             && self.side_down.together(&self.binding)
         {
-            self.capture.claim(DictationFlavour::Normal);
-            if let Some(action) =
-                self.capture
-                    .press(self.double_tap_enabled, self.double_tap_only, time)
-            {
-                send_event(self, action, time);
+            // Labs › Dictation blacklist: a modifier-only start in a listed
+            // app passes untouched (and unmasked below); the locked branch
+            // above keeps its finishing press.
+            if !self.capture.hold_back_start() {
+                self.capture.claim(DictationFlavour::Normal);
+                if let Some(action) =
+                    self.capture
+                        .press(self.double_tap_enabled, self.double_tap_only, time)
+                {
+                    send_event(self, action, time);
+                }
             }
         }
         // Labs › Share shortcut passes a modifier-only shortcut on to the app,
-        // its lone Alt or Windows release included.
+        // its lone Alt or Windows release included. A blacklisted start
+        // passes unmasked too, so the app reads the key as its own.
         if is_down
             && !self.share_trigger
+            && !self.capture.start_held_back()
             && self.binding.masks_release()
             && self.holds(&self.binding)
         {

@@ -533,7 +533,7 @@ impl Feature {
             }
             Self::KeyboardShortcuts => "List available shortcuts.",
             Self::AppBlacklist => {
-                "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else"
+                "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else. On Wayland, the desktop consumes the shortcut instead of passing the key to the app"
             }
         }
     }

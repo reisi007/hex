@@ -20,6 +20,14 @@ pub(super) fn next_action(
     crate::dictation::DictationFlavour,
 )> {
     if let Some(event) = held.take().or_else(|| hotkey.events.try_recv().ok()) {
+        // Labs › Dictation blacklist: the hook already passes a blacklisted
+        // start to the app untouched, so this only stands down one that
+        // raced an app switch — a finishing press while recording, and
+        // every `hex` command below, are never gated. An unknown foreground
+        // app reads as not blacklisted.
+        if event.action == HotkeyAction::Start && crate::app_blacklist::start_held_back(recording) {
+            return next_action(hotkey, held, commands, recording, captured_through, print);
+        }
         return Some((
             event.action,
             event.occurred_at(captured_through),

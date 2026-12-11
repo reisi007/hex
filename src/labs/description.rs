@@ -396,7 +396,7 @@ impl Feature {
             }
             Self::KeyboardShortcuts => "List available shortcuts.",
             Self::AppBlacklist => {
-                "In the apps you choose (labs.app_blacklist_apps), the dictation shortcut does nothing and its key goes to the app instead; dictation works as usual everywhere else, other shortcuts still work there, and a dictation already recording is never cancelled (macOS)"
+                "In the apps you choose (labs.app_blacklist_apps), the dictation shortcut does nothing and its key goes to the app instead; dictation works as usual everywhere else, other shortcuts still work there, and a dictation already recording is never cancelled. On Linux, X11 passes the key to the app; on Wayland the desktop consumes the shortcut instead, so the start is held back but the key does not reach the app, and desktops that report no focused app (GNOME, KDE) fail open to normal dictation"
             }
         }
     }
