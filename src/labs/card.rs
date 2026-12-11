@@ -129,6 +129,7 @@ impl Feature {
             Self::ShortcutPicksMode => "Each shortcut picks a mode",
             Self::HistoryActions => "History actions",
             Self::OnlyMyLanguages => "Only my languages",
+            Self::AppBlacklist => "Dictation blacklist",
         }
     }
 
@@ -490,6 +491,9 @@ impl Feature {
             }
             Self::OnlyMyLanguages => {
                 "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak"
+            }
+            Self::AppBlacklist => {
+                "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else"
             }
         }
     }

@@ -6,6 +6,7 @@
 //! Modes editor) joins the main sidebar while on and is hidden
 //! while off.
 
+mod app_blacklist;
 mod backup_microphone;
 mod clipboard_phrase;
 mod group;
@@ -858,6 +859,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::MicrophoneKeyAlone, Some(&KEYBOARD)));
     }
+    // macOS's listener and tap read the list (Labs › Dictation blacklist).
+    if caps.os == super::platform::Os::Macos {
+        rows.push(row(Feature::AppBlacklist, Some(&KEYBOARD)));
+    }
     // Linux's X11 grabs and shortcuts portal take these keys alone.
     if caps.os == super::platform::Os::Linux {
         rows.push(row(Feature::StandaloneSpecialKeys, Some(&KEYBOARD)));
@@ -1146,6 +1151,11 @@ fn flip(ui: &mut Ui, lab: Lab) {
                 ui.modes.application_picker_open = false;
             }
         }
+        Feature::AppBlacklist => {
+            if ui.modes.picker_target == super::modes::PickerTarget::AppBlacklist {
+                ui.modes.application_picker_open = false;
+            }
+        }
         // The phrase field starts at the saved phrase, and an invalid draft
         // leaves with its lab.
         Feature::VoicePrompt => {
@@ -1214,6 +1224,7 @@ fn extras(ui: &Ui, p: Paint, entry: &Row, layer: &mut Vec<El>) -> Option<El> {
                 .child(keep_microphone_open_for(ui, p, layer)),
         ),
         Lab::Feature(Feature::YoloMode) => Some(yolo_mode::body(ui, p, layer)),
+        Lab::Feature(Feature::AppBlacklist) => Some(app_blacklist::body(ui, p, layer)),
         Lab::Feature(Feature::BackupMicrophone) => Some(backup_microphone::body(ui, p, layer)),
         Lab::Feature(Feature::CapsLockDictation) => Some(
             row()

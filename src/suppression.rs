@@ -898,7 +898,13 @@ unsafe extern "C" fn event_callback(
         .unwrap_or_else(|error| error.into_inner());
     hotkeys.cancel = policy.cancel();
     hotkeys.cancel_any_mode = policy.cancel_by_key();
-    let suppress = suppression.process_all(input, hotkeys, delivered, policy.takes_escape());
+    let suppress = suppression.process_all(
+        input,
+        hotkeys,
+        delivered,
+        policy.takes_escape(),
+        crate::app_blacklist::blacklisted(),
+    );
     context.activity.observe(input, suppress);
     // A key Hex consumed (its shortcuts, Escape) was never the app's chord.
     #[cfg(hex_capture)]
@@ -1274,15 +1280,23 @@ impl ShortcutSuppression {
     /// Escape while Hex takes it, and `hotkeys.cancel`, which the caller
     /// leaves set only while a recording runs. `hotkeys.cancel_any_mode` also
     /// claims the cancel key by its key alone, for a held capture whose
-    /// trigger's modifiers are still down.
+    /// trigger's modifiers are still down. While the app in front is on
+    /// Labs › Dictation blacklist's list (`dictation_blacklisted`), its
+    /// dictation bindings are excluded, so a key-code dictation shortcut
+    /// reaches the app untouched while every other binding still suppresses.
     fn process_all(
         &mut self,
         input: InputEvent,
         hotkeys: RuntimeHotkeys,
         delivered: bool,
         takes_escape: bool,
+        dictation_blacklisted: bool,
     ) -> bool {
-        let bindings = hotkeys.all();
+        let bindings = if dictation_blacklisted {
+            hotkeys.all_without_dictation()
+        } else {
+            hotkeys.all()
+        };
         match input {
             InputEvent::Key {
                 code,
@@ -1326,6 +1340,7 @@ impl ShortcutSuppression {
                 ..RuntimeHotkeys::default()
             },
             delivered,
+            false,
             false,
         )
     }

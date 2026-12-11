@@ -279,6 +279,7 @@ define_features! {
     SpeakerDiarization => labs(speaker_diarization), "speaker-diarization", Meetings, Everyone, EVERY, 20261210;
     CompositorShortcuts => labs(compositor_shortcuts), "compositor-shortcuts", Shortcuts, Everyone, LINUX, 20261210;
     OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
+    AppBlacklist => labs(app_blacklist), "app-blacklist", Shortcuts, Everyone, MACOS, 20261211, extra: ["labs.app_blacklist_apps"];
 }
 
 impl Feature {

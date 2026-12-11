@@ -1278,6 +1278,17 @@
       ],
       "summary": "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak",
       "title": "Only my languages"
+    },
+    {
+      "added": "2026-12-11",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "app-blacklist",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else",
+      "title": "Dictation blacklist"
     }
   ]
 }

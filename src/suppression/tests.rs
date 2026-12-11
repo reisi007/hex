@@ -700,12 +700,13 @@ fn mouse_release_stays_balanced_after_its_binding_is_removed() {
         mouse_input(3, true, 0, bindings).unwrap(),
         bindings,
         true,
+        false,
         false
     ));
     let removed = RuntimeHotkeys::default();
     assert!(mouse_input(3, false, 0, removed).is_none());
     let release = suppression.tracked_mouse_release(3, 0).unwrap();
-    assert!(suppression.process_all(release, removed, true, false));
+    assert!(suppression.process_all(release, removed, true, false, false));
     assert!(suppression.tracked_mouse_release(3, 0).is_none());
     assert!(!suppression.suppresses_mouse_drag(3));
 }
@@ -717,7 +718,7 @@ fn mouse_suppression_balances_release_and_drag_even_after_modifiers_change() {
     let mut suppression = ShortcutSuppression::default();
     let activity = InputActivity::default();
     let down = mouse_input(3, true, OPTION_KEY_MASK, bindings).unwrap();
-    let suppressed = suppression.process_all(down, bindings, true, false);
+    let suppressed = suppression.process_all(down, bindings, true, false, false);
     assert!(suppressed);
     activity.observe(down, suppressed);
     assert_eq!(activity.revision(), 0);
@@ -727,6 +728,7 @@ fn mouse_suppression_balances_release_and_drag_even_after_modifiers_change() {
         mouse_input(3, false, 0, bindings).unwrap(),
         bindings,
         true,
+        false,
         false
     ));
     assert!(!suppression.suppresses_mouse_drag(3));
@@ -736,6 +738,7 @@ fn mouse_suppression_balances_release_and_drag_even_after_modifiers_change() {
             mouse_input(3, true, flags, bindings).unwrap(),
             bindings,
             delivered,
+            false,
             false
         ));
         assert!(!suppression.suppresses_mouse_drag(3));
@@ -743,9 +746,57 @@ fn mouse_suppression_balances_release_and_drag_even_after_modifiers_change() {
             mouse_input(3, false, flags, bindings).unwrap(),
             bindings,
             true,
+            false,
             false
         ));
     }
+}
+
+#[test]
+fn a_blacklisted_app_lets_dictation_keys_through_but_keeps_other_shortcuts() {
+    let keyed = |code| RuntimeHotkey {
+        modifiers: crate::app_settings::modifiers_from_flags(0),
+        key_code: Some(code),
+    };
+    let mut bindings = RuntimeHotkeys {
+        dictation: keyed(96),
+        raw_dictation: Some(keyed(97)),
+        second_dictation: Some(keyed(98)),
+        paste_last: Some(keyed(47)),
+        ..RuntimeHotkeys::default()
+    };
+    bindings.extra_dictation[0] = Some(keyed(99));
+    let press = |code| InputEvent::Key {
+        code,
+        down: true,
+        flags: 0,
+    };
+    let release = |code| InputEvent::Key {
+        code,
+        down: false,
+        flags: 0,
+    };
+
+    // Not blacklisted, the dictation press is Hex's as before.
+    let mut plain = ShortcutSuppression::default();
+    assert!(plain.process_all(press(96), bindings, true, false, false));
+    assert!(plain.process_all(release(96), bindings, true, false, false));
+
+    // Blacklisted, every dictation-kind binding (main, raw, second, extra)
+    // reaches the app, press and release alike.
+    let mut suppression = ShortcutSuppression::default();
+    for code in [96, 97, 98, 99] {
+        assert!(
+            !suppression.process_all(press(code), bindings, true, false, true),
+            "{code} reaches the app"
+        );
+        assert!(!suppression.process_all(release(code), bindings, true, false, true));
+    }
+    // Paste Last still suppresses, with its first-press decision kept for
+    // repeats and the release.
+    assert!(suppression.process_all(press(47), bindings, true, false, true));
+    assert!(suppression.process_all(press(47), bindings, true, false, true));
+    assert!(suppression.process_all(release(47), bindings, true, false, true));
 }
 
 const NO_FLAGS: u64 = 0;
@@ -3023,14 +3074,14 @@ fn the_cancel_key_is_suppressed_only_while_armed() {
         flags: NO_FLAGS,
     };
     let idle = RuntimeHotkeys::default();
-    assert!(!suppression.process_all(escape(true), idle, true, false));
-    assert!(!suppression.process_all(escape(false), idle, true, false));
+    assert!(!suppression.process_all(escape(true), idle, true, false, false));
+    assert!(!suppression.process_all(escape(false), idle, true, false, false));
     let armed = RuntimeHotkeys {
         cancel: Some(HotkeyBinding::cancel_default().runtime()),
         ..RuntimeHotkeys::default()
     };
-    assert!(suppression.process_all(escape(true), armed, true, false));
-    assert!(suppression.process_all(escape(false), armed, true, false));
+    assert!(suppression.process_all(escape(true), armed, true, false, false));
+    assert!(suppression.process_all(escape(false), armed, true, false, false));
 }
 
 /// A held capture under Labs › Cancel in any mode keeps the cancel key from
@@ -3050,7 +3101,7 @@ fn a_held_capture_claims_the_cancel_key_whatever_modifiers_are_down() {
         ..RuntimeHotkeys::default()
     };
     assert!(
-        suppression.process_all(held, armed, true, false),
+        suppression.process_all(held, armed, true, false, false),
         "the held capture keeps the cancel key from the app"
     );
     let exact_only = RuntimeHotkeys {
@@ -3059,7 +3110,7 @@ fn a_held_capture_claims_the_cancel_key_whatever_modifiers_are_down() {
     };
     let mut suppression = ShortcutSuppression::default();
     assert!(
-        !suppression.process_all(held, exact_only, true, false),
+        !suppression.process_all(held, exact_only, true, false, false),
         "without a held capture, only the exact binding is Hex's"
     );
 }
@@ -5083,17 +5134,17 @@ fn escape_is_suppressed_only_while_hex_takes_it() {
         flags: NO_FLAGS,
     };
 
-    assert!(!suppression.process_all(down, hotkeys, true, false));
-    assert!(!suppression.process_all(up, hotkeys, true, false));
-    assert!(!suppression.process_all(down, hotkeys, false, true));
-    assert!(!suppression.process_all(up, hotkeys, false, true));
+    assert!(!suppression.process_all(down, hotkeys, true, false, false));
+    assert!(!suppression.process_all(up, hotkeys, true, false, false));
+    assert!(!suppression.process_all(down, hotkeys, false, true, false));
+    assert!(!suppression.process_all(up, hotkeys, false, true, false));
 
     // Hex can stop taking Escape before the key lifts;
     // the repeat and release keep the press's suppression decision.
-    assert!(suppression.process_all(down, hotkeys, true, true));
-    assert!(suppression.process_all(down, hotkeys, true, false));
-    assert!(suppression.process_all(up, hotkeys, true, false));
-    assert!(!suppression.process_all(down, hotkeys, true, false));
+    assert!(suppression.process_all(down, hotkeys, true, true, false));
+    assert!(suppression.process_all(down, hotkeys, true, false, false));
+    assert!(suppression.process_all(up, hotkeys, true, false, false));
+    assert!(!suppression.process_all(down, hotkeys, true, false, false));
 }
 
 #[test]
@@ -5169,9 +5220,9 @@ fn the_capture_shortcut_is_suppressed_and_never_chord_evidence() {
         down,
         flags,
     };
-    assert!(suppression.process_all(key(true), hotkeys, true, false));
-    assert!(suppression.process_all(key(false), hotkeys, true, false));
-    assert!(!suppression.process_all(key(true), RuntimeHotkeys::default(), true, false));
+    assert!(suppression.process_all(key(true), hotkeys, true, false, false));
+    assert!(suppression.process_all(key(false), hotkeys, true, false, false));
+    assert!(!suppression.process_all(key(true), RuntimeHotkeys::default(), true, false, false));
 }
 
 #[test]

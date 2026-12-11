@@ -940,6 +940,20 @@ pub(super) const KEYS: &[Key] = &[
          application names as Modes match them; an empty list means every app",
     ),
     key(
+        "labs.app_blacklist",
+        Kind::Bool,
+        "Labs: in the chosen apps, the dictation shortcut does nothing and \
+         its key goes to the app instead; other shortcuts still work there, \
+         and a dictation already recording is never cancelled (macOS)",
+    ),
+    key(
+        "labs.app_blacklist_apps",
+        Kind::Json,
+        "Labs: the apps the dictation shortcut does nothing in, as a JSON \
+         list of application names as Modes match them; an empty list \
+         blacklists no app (macOS)",
+    ),
+    key(
         "labs.drop_transcribe",
         Kind::Bool,
         "Labs: a WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or MKV file \

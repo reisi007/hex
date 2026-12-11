@@ -594,6 +594,33 @@ impl Hotkeys {
         actions
     }
 
+    /// [`Self::process`] with Labs › Dictation blacklist applied: while the
+    /// app in front is listed, a pending dictation gesture is stood down
+    /// before it can fire there and a start is stood down instead of
+    /// capturing. A capture already recording keeps its own actions (the
+    /// blacklist never cancels one), and Paste Last, model switch, and
+    /// meeting pass either way.
+    pub(super) fn process_blacklist_aware(
+        &mut self,
+        event: InputEvent,
+        at: CaptureInstant,
+        dictation_blacklisted: bool,
+    ) -> Vec<(Shortcut, HotkeyAction)> {
+        if dictation_blacklisted && !self.any_recording() {
+            self.disarm_pending_gestures();
+        }
+        let mut actions = self.process(event, at);
+        actions.retain(|(shortcut, action)| {
+            if crate::app_blacklist::blocks_start(dictation_blacklisted, *action) {
+                self.suspend(*shortcut);
+                false
+            } else {
+                true
+            }
+        });
+        actions
+    }
+
     /// Stops whichever machine records, as a `stop` or `cancel` command does.
     /// A reply still waiting belongs to a recording that already ended, so it
     /// is answered rather than left to a later capture.
@@ -754,6 +781,73 @@ mod tests {
             }
             machines.process(release, ms(600));
         }
+    }
+
+    /// Labs › Dictation blacklist: a start in a listed app is stood down
+    /// (nothing records, and its release finishes nothing), while the same
+    /// press captures as usual when the lab does not list the app.
+    #[test]
+    fn a_blacklisted_start_is_stood_down_and_never_captures() {
+        use crate::app_settings::{HotkeyModifiers, RuntimeHotkeys};
+
+        let base = CaptureInstant::ZERO;
+        let trigger = RuntimeHotkey {
+            modifiers: HotkeyModifiers {
+                shift: Some(crate::app_settings::ModifierSide::Either),
+                ..HotkeyModifiers::default()
+            },
+            key_code: Some(49),
+        };
+        let press = InputEvent::Key {
+            code: 49,
+            down: true,
+            flags: crate::app_settings::SHIFT_KEY_MASK,
+        };
+        let release = InputEvent::Key {
+            code: 49,
+            down: false,
+            flags: crate::app_settings::SHIFT_KEY_MASK,
+        };
+        let configured = |machines: &mut Hotkeys| {
+            machines.configure_with(
+                RuntimeHotkeys {
+                    dictation: trigger,
+                    ..RuntimeHotkeys::default()
+                },
+                base,
+            );
+        };
+
+        let mut machines = hotkeys();
+        configured(&mut machines);
+        assert!(
+            machines
+                .process_blacklist_aware(press, base + Duration::from_millis(10), true)
+                .is_empty(),
+            "the start is stood down in a listed app"
+        );
+        assert!(!machines.any_recording());
+        assert!(
+            machines
+                .process_blacklist_aware(release, base + Duration::from_millis(600), true)
+                .is_empty(),
+            "its release finishes nothing"
+        );
+
+        let mut machines = hotkeys();
+        configured(&mut machines);
+        assert_eq!(
+            machines.process_blacklist_aware(press, base + Duration::from_millis(10), false),
+            vec![(Shortcut::Dictation, HotkeyAction::Start)],
+            "unlisted, the same press captures"
+        );
+        assert!(machines.any_recording());
+        assert_eq!(
+            machines.process_blacklist_aware(release, base + Duration::from_millis(600), true),
+            vec![(Shortcut::Dictation, HotkeyAction::Finish)],
+            "already recording, its finish passes even in a listed app"
+        );
+        assert!(!machines.any_recording());
     }
 
     #[test]

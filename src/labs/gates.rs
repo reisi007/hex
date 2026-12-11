@@ -879,6 +879,16 @@ pub fn yolo_mode_apps() -> Option<Vec<String>> {
         .clone()
 }
 
+/// The apps Dictation blacklist blocks dictation in (empty: nowhere), or
+/// None while the lab is off or unreached.
+pub fn app_blacklist_apps() -> Option<Vec<String>> {
+    ensure_loaded();
+    APP_BLACKLIST_APPS
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 /// Labs › Keep cancelled words: a cancelled dictation's words still go to
 /// History, labeled Cancelled, instead of being discarded (macOS; read as
 /// each deliberate cancel decides, and when the confirm notice says what a

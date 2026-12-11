@@ -389,6 +389,12 @@ pub struct LabsSettings {
     /// The apps Labs › YOLO mode sends in, by the names
     /// Modes match; empty means every app.
     pub yolo_mode_apps: Vec<String>,
+    /// In the apps Labs › Dictation blacklist lists, the dictation shortcut
+    /// does nothing and its key goes to the app (macOS).
+    pub app_blacklist: bool,
+    /// The apps Labs › Dictation blacklist lists, by the names Modes match;
+    /// empty means no app is blacklisted.
+    pub app_blacklist_apps: Vec<String>,
     /// A WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or
     /// MKV file dropped on the window is transcribed and saved as a text file
     /// beside it.
@@ -584,6 +590,16 @@ impl LabsSettings {
     /// The default [`KEEP_MICROPHONE_OPEN_SECONDS`] choice.
     pub const DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS: u32 = 60;
 
+    /// The application list a Labs picker edits: Dictation blacklist's when
+    /// `blacklist`, otherwise YOLO mode's.
+    pub(crate) fn picker_apps_mut(&mut self, blacklist: bool) -> &mut Vec<String> {
+        if blacklist {
+            &mut self.app_blacklist_apps
+        } else {
+            &mut self.yolo_mode_apps
+        }
+    }
+
     /// How long a capture's microphone keeps open once it ends, while Labs ›
     /// Keep mic open after dictating is on. `None` turns it off, and
     /// a choice outside [`KEEP_MICROPHONE_OPEN_SECONDS`] (a hand-edited file)
@@ -726,6 +742,8 @@ impl Default for LabsSettings {
             opencode_in_wsl: false,
             yolo_mode: false,
             yolo_mode_apps: Vec::new(),
+            app_blacklist: false,
+            app_blacklist_apps: Vec::new(),
             drop_transcribe: false,
             keep_cancelled_words: false,
             vocabulary_files: false,

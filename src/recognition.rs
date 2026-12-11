@@ -794,10 +794,15 @@ pub fn listen(
         // threads, with the physical press's own timestamp. Never start one
         // while a shortcut is recorded or a programmatic dictation owns the
         // microphone.
+        // Publish recording for the taps: finish presses pass even from a blacklisted app while recording.
+        crate::app_blacklist::note_dictation_recording(hotkeys.any_recording());
         while let Some(at) = caps_lock.try_recv_press() {
             // An Annotate capture recording never holds a press back: the
             // capture keeps recording beside the dictation.
-            if hotkey_capture_suspended || programmatic.is_some() {
+            if hotkey_capture_suspended
+                || programmatic.is_some()
+                || crate::app_blacklist::start_held_back(hotkeys.any_recording())
+            {
                 continue;
             }
             let Some(action) = hotkeys.caps_lock_press() else {
@@ -837,6 +842,7 @@ pub fn listen(
             crate::suppression::middle_button_down,
         ) && !hotkey_capture_suspended
             && programmatic.is_none()
+            && !crate::app_blacklist::start_held_back(hotkeys.any_recording())
             && let Some((shortcut, action)) = hotkeys.middle_mouse_press()
         {
             tracing::info!(action = ?action, "middle mouse long press");
@@ -935,7 +941,11 @@ pub fn listen(
             // An Annotate capture never takes the dictation shortcut: it
             // dictates as usual while the capture records, the capture's own
             // narration hearing the same microphone timeline.
-            for (shortcut, action) in hotkeys.process(input_event, capture_at) {
+            for (shortcut, action) in hotkeys.process_blacklist_aware(
+                input_event,
+                capture_at,
+                crate::app_blacklist::blacklisted(),
+            ) {
                 let (raw, print) = hotkeys.resolve_action(shortcut, action);
                 // Only a physical edge from the owner of a shortcut recording.
                 // Control requests also use CancelShortcut, but never come here.
