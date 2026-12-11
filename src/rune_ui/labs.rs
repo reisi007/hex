@@ -859,10 +859,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::MicrophoneKeyAlone, Some(&KEYBOARD)));
     }
-    // macOS's listener and tap read the list (Labs › Dictation blacklist).
-    if caps.os == super::platform::Os::Macos {
-        rows.push(row(Feature::AppBlacklist, Some(&KEYBOARD)));
-    }
+    // Every OS's listener reads the list (Labs › Dictation blacklist).
+    rows.push(row(Feature::AppBlacklist, Some(&KEYBOARD)));
     // Linux's X11 grabs and shortcuts portal take these keys alone.
     if caps.os == super::platform::Os::Linux {
         rows.push(row(Feature::StandaloneSpecialKeys, Some(&KEYBOARD)));

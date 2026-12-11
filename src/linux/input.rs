@@ -18,7 +18,7 @@ use x11rb::protocol::xproto::{ButtonIndex, ConnectionExt, EventMask, GrabMode, M
 use x11rb::rust_connection::RustConnection;
 
 use crate::app_settings::{HotkeyBinding, HotkeyKey, HotkeyModifiers, ModifierSide};
-use crate::desktop::host::{DesktopGrantedShortcut, DesktopShortcut, DesktopShortcuts};
+use crate::desktop::host::{DesktopShortcut, DesktopShortcuts};
 use crate::dictation::DictationFlavour;
 use crate::linux::session::LinuxSession;
 
@@ -26,9 +26,14 @@ use crate::linux::session::LinuxSession;
 pub(crate) mod activity;
 #[path = "input/shortcut.rs"]
 mod shortcut;
-use self::shortcut::Shortcut;
+use self::shortcut::{
+    Shortcut, granted_trigger, hyprland_legacy_id, portal_shortcut_id, project_grants,
+    trigger_has_modifiers,
+};
 #[path = "input/compositor_hotkeys.rs"]
 mod compositor_hotkeys;
+#[path = "input/dictation_grabs.rs"]
+mod dictation_grabs;
 #[path = "input/keys.rs"]
 mod keys;
 #[path = "input/route.rs"]
@@ -506,81 +511,6 @@ impl ShortcutKeys {
     }
 }
 
-/// Whether a portal trigger holds modifiers: the one the desktop granted,
-/// else the one Hex asked for.
-fn trigger_has_modifiers(granted: Option<&str>, requested: &LinuxHotkey) -> bool {
-    match granted.map(str::trim).filter(|trigger| !trigger.is_empty()) {
-        Some(trigger) => crate::linux::portal::readable_trigger(trigger).contains('+'),
-        None => requested.control || requested.alt || requested.shift || requested.super_key,
-    }
-}
-
-/// The portal id of a shortcut asking for `trigger`. A desktop keeps the
-/// trigger it stored for an id and ignores a later `preferred_trigger`
-/// (GNOME, KDE), so a shortcut changed in Hex gets a new id, which the
-/// desktop binds to the new trigger (#575). An unchanged shortcut keeps its
-/// id, and with it any trigger the user assigned in the desktop.
-///
-/// With `desktop_assigns` (Hyprland), the desktop ignores the trigger and
-/// the user binds the id by name in its config, so the id is the bare
-/// `base`: recording another key in Hex must not leave that bind pointing
-/// at a name Hex no longer listens to (#1376).
-fn portal_shortcut_id(base: &str, trigger: &str, desktop_assigns: bool) -> String {
-    if desktop_assigns {
-        return base.to_string();
-    }
-    format!("{base}-{}", trigger.replace('+', "-"))
-}
-
-/// The name Hex 3.3 and earlier gave `shortcut` on Hyprland, the trigger in
-/// the id (`dictation-ALT-space`), which configs written then still bind.
-/// Hex binds it beside the bare id so those binds keep working while the
-/// recorded key is the one they were written for. Only the shortcuts 3.3
-/// had get one.
-fn hyprland_legacy_id(shortcut: Shortcut, trigger: &str) -> Option<String> {
-    matches!(
-        shortcut,
-        Shortcut::Dictation | Shortcut::PasteLast | Shortcut::Capture | Shortcut::RawDictation
-    )
-    .then(|| portal_shortcut_id(shortcut.portal_id().0, trigger, false))
-}
-
-/// The trigger the desktop granted a shortcut, by the id Hex bound it under.
-fn granted_trigger<'a>(
-    granted: &'a std::collections::HashMap<String, Option<String>>,
-    ids: &[Option<String>; Shortcut::ALL.len()],
-    shortcut: Shortcut,
-) -> Option<&'a str> {
-    ids[shortcut.index()]
-        .as_deref()
-        .and_then(|id| granted.get(id))
-        .and_then(Option::as_deref)
-}
-
-/// What the desktop granted, as Settings shows it: each shortcut Hex asked
-/// for. With `desktop_assigns` (Hyprland), a shortcut without a trigger is
-/// unconfirmed rather than refused.
-fn project_grants(
-    granted: &std::collections::HashMap<String, Option<String>>,
-    requested: &[Option<(Shortcut, &LinuxHotkey)>],
-    ids: &[Option<String>; Shortcut::ALL.len()],
-    desktop_assigns: bool,
-) -> Vec<DesktopGrantedShortcut> {
-    requested
-        .iter()
-        .flatten()
-        .map(|(shortcut, _)| {
-            let trigger = granted_trigger(granted, ids, *shortcut)
-                .map(crate::linux::portal::readable_trigger);
-            DesktopGrantedShortcut {
-                name: shortcut.portal_id().1.into(),
-                unconfirmed: desktop_assigns && trigger.is_none(),
-                trigger,
-            }
-        })
-        .collect()
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Input {
     Pressed(Shortcut),
@@ -657,6 +587,12 @@ impl ShortcutState {
 
     fn idle(&self) -> bool {
         matches!(self.capture, Capture::Idle | Capture::Armed)
+    }
+
+    /// Whether a capture records (held or locked): its finishing press is
+    /// never held back by Labs › Dictation blacklist.
+    fn recording(&self) -> bool {
+        matches!(self.capture, Capture::Held { .. } | Capture::Locked)
     }
 
     fn is_down(&self) -> bool {
@@ -756,9 +692,14 @@ impl ShortcutState {
     }
 
     /// One input's transition, keeping the capture start in step with the
-    /// events it produces.
+    /// events it produces. The blacklist read is a parameter, as macOS's
+    /// listener takes it, so the gate tests without the process cache.
     fn update(&mut self, input: Input, now: Instant) -> Option<HotkeyEvent> {
-        let event = self.transition(input, now);
+        let event = self.transition(
+            input,
+            now,
+            crate::app_blacklist::start_held_back(self.recording()),
+        );
         match &event {
             Some(HotkeyEvent::Start { .. }) => self.cancel_confirm.started(now),
             Some(
@@ -772,7 +713,7 @@ impl ShortcutState {
         event
     }
 
-    fn transition(&mut self, input: Input, now: Instant) -> Option<HotkeyEvent> {
+    fn transition(&mut self, input: Input, now: Instant, held_back: bool) -> Option<HotkeyEvent> {
         match input {
             // Escape while Annotate draws stops drawing, never the recording,
             // and it ends no dictation (#786).
@@ -814,6 +755,16 @@ impl ShortcutState {
                     KeyHold::Down { last: now }
                 };
                 if repeat {
+                    return None;
+                }
+                // Labs › Dictation blacklist: a press in a listed app starts
+                // nothing and arms no double tap (on X11 the grabs come off
+                // entirely, see `run_x11`). A recording capture keeps its
+                // finishing press (`held_back` is false then), a `hex`
+                // command below is never gated, and an unknown foreground
+                // app reads as not blacklisted.
+                if held_back {
+                    self.last_release = None;
                     return None;
                 }
                 match self.capture {
@@ -1026,6 +977,14 @@ impl Dispatcher {
         }
         self.pending
             .extend(self.state.update(input, Instant::now()));
+    }
+
+    /// Drops a pending double tap's first release, as a blacklisted press's
+    /// pass-through does: a tap in a good app, an invisible tap in a listed
+    /// app (its X11 grabs are off, so no press arrives), then a press in a
+    /// good app again must not lock hands-free on the first tap.
+    fn disarm_pending(&mut self) {
+        self.state.last_release = None;
     }
 
     /// Releases a held dictation shortcut whose desktop stopped repeating it
@@ -1597,6 +1556,68 @@ mod tests {
         toggle.release(Shortcut::Dictation);
         assert_eq!(toggle.state.capture, Capture::Locked);
         assert_eq!(toggle.state.finish_hands_free(), Some(Finish));
+    }
+
+    /// Labs › Dictation blacklist: a shortcut start in a listed app is held
+    /// back (its release finishes nothing), a finishing press of a capture
+    /// already recording passes there, and a `hex` command start is never
+    /// gated. Driven through the gated update with the held-back read as a
+    /// parameter, as macOS's listener tests do — no process-wide cache.
+    #[test]
+    fn a_blacklisted_app_holds_back_a_start_but_never_a_finish() {
+        let now = Instant::now();
+        let mut held_back = ShortcutState::new(&HotkeyOptions::default());
+        assert_eq!(
+            held_back.transition(Input::Pressed(Shortcut::Dictation), now, true),
+            None,
+            "a listed app starts nothing"
+        );
+        assert_eq!(
+            held_back.transition(
+                Input::Released(Shortcut::Dictation),
+                now + Duration::from_millis(10),
+                true
+            ),
+            None,
+            "its release finishes nothing"
+        );
+        assert_eq!(held_back.capture, Capture::Idle);
+
+        let mut locked = ShortcutState::new(&HotkeyOptions {
+            toggle: true,
+            ..HotkeyOptions::default()
+        });
+        assert_eq!(
+            locked.transition(Input::Pressed(Shortcut::Dictation), now, false),
+            Some(START)
+        );
+        assert_eq!(
+            locked.transition(
+                Input::Released(Shortcut::Dictation),
+                now + Duration::from_millis(10),
+                false
+            ),
+            None,
+            "Toggle locks on the release"
+        );
+        assert_eq!(
+            locked.transition(
+                Input::Pressed(Shortcut::Dictation),
+                now + Duration::from_millis(20),
+                // The finishing press is taken with nothing held back:
+                // `update` computes that from `recording`, as here.
+                crate::app_blacklist::start_held_back_when(true, locked.recording())
+            ),
+            Some(Finish),
+            "the finishing press passes while recording"
+        );
+
+        let mut command = ShortcutState::new(&HotkeyOptions::default());
+        assert_eq!(
+            command.transition(Input::Command(Command::DictationStart), now, true),
+            Some(COMMAND_START),
+            "a command is not gated"
+        );
     }
 
     #[test]

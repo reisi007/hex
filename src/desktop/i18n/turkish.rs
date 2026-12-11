@@ -136,7 +136,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Only in", "Yalnızca şurada"),
     ("Every app", "Tüm uygulamalar"),
     ("Dictation blacklist", "Dikte engelleme listesi"),
-    ("Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else", "Dikte kısayolunun hiçbir şey yapmadığı uygulamaları seçin; böylece tuş onlarda kalır. Dikte başka her yerde her zamanki gibi çalışır"),
+    ("Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else. On Wayland, the desktop consumes the shortcut instead of passing the key to the app", "Dikte kısayolunun hiçbir şey yapmadığı uygulamaları seçin; böylece tuş onlarda kalır. Dikte başka her yerde her zamanki gibi çalışır. Wayland'de masaüstü, tuşu uygulamaya geçirmek yerine kısayolu tüketir."),
     ("Except in", "Şunlar hariç"),
     ("Add a speech model file without copying it, so several accounts can share one file", "Bir konuşma modeli dosyasını kopyalamadan ekleyin; böylece birden fazla hesap aynı dosyayı paylaşabilir"),
     ("Turn off the mic when not dictating", "Dikte etmediğinizde mikrofonu kapat"),

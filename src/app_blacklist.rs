@@ -1,16 +1,21 @@
-//! Labs › Dictation blacklist (macOS): in the chosen apps the dictation
-//! shortcut does nothing, so its key reaches the app untouched; dictation
-//! works as usual everywhere else, and a dictation already recording is
-//! never cancelled.
+//! Labs › Dictation blacklist: in the chosen apps the dictation shortcut
+//! does nothing, so its key reaches the app untouched; dictation works as
+//! usual everywhere else, and a dictation already recording is never
+//! cancelled.
 //!
-//! The event tap and the listener read [`blacklisted`], a cached atomic, on
-//! every key: they never ask NSWorkspace per key event. A watcher keeps the
-//! cache current while the lab is on — an `NSWorkspace` activation
+//! The taps, hooks, and listeners read [`blacklisted`], a cached atomic, on
+//! every key: they never ask the OS who is in front per key event. A watcher
+//! keeps the cache current while the lab is on — an `NSWorkspace` activation
 //! observation where the main thread can register one (the pattern in
 //! `audio::system_idle`), backed by a short poll of the frontmost app, which
 //! also seeds the cache when the lab turns on. Hex itself is never
 //! blacklisted: the frontmost read reports no other app while Hex is
-//! frontmost, and an unknown app never matches.
+//! frontmost, and an unknown app never matches. Unknown therefore always
+//! fails open to normal dictation: on Windows that is an elevated app whose
+//! process Hex cannot read (UIPI keeps its input from the hooks too, so the
+//! press never arrives either way), and on Linux a desktop that reports no
+//! focused app (GNOME and KDE on Wayland), where modes also fall back to
+//! the global settings.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, RwLock};
@@ -39,22 +44,27 @@ pub fn blacklisted() -> bool {
     BLACKLISTED.load(Ordering::Acquire)
 }
 
-/// Whether a dictation shortcut capture is recording, as the listener last
-/// published it ([`note_dictation_recording`]). The Caps Lock and
+/// Whether a dictation shortcut capture is recording, as macOS's listener
+/// last published it ([`note_dictation_recording`]). macOS's Caps Lock and
 /// microphone-key taps read it with [`blacklisted`]: a finish press of a
 /// capture started elsewhere must reach the listener from a blacklisted app,
-/// while a start there must not. Lock-free, like [`blacklisted`].
+/// while a start there must not. Windows and Linux gate finishes from their
+/// own hook/state-machine capture state, so only macOS keeps this mirror.
+/// Lock-free, like [`blacklisted`].
+#[cfg(target_os = "macos")]
 static RECORDING: AtomicBool = AtomicBool::new(false);
 
-/// Whether a dictation shortcut capture is recording right now, as the
+/// Whether a dictation shortcut capture is recording right now, as macOS's
 /// listener last published it.
+#[cfg(target_os = "macos")]
 pub fn dictation_recording() -> bool {
     RECORDING.load(Ordering::Acquire)
 }
 
-/// Publishes the listener's recording state for the taps. Called once per
+/// Publishes macOS's listener recording state for its taps. Called once per
 /// listener pass; the listener's own checks stay authoritative for starts,
 /// so a pass-old value only ever delays a finish by one press at worst.
+#[cfg(target_os = "macos")]
 pub(crate) fn note_dictation_recording(recording: bool) {
     RECORDING.store(recording, Ordering::Release);
 }
@@ -79,13 +89,22 @@ pub fn matches(apps: &[String], application: Option<&str>, bundle_name: Option<&
 /// blacklisted and no capture is already recording, whose finish must never
 /// be held back. The pure form behind the taps' reads, so the finish-passes
 /// rule is testable without the watcher.
-fn start_held_back_when(blacklisted: bool, recording: bool) -> bool {
+pub(crate) fn start_held_back_when(blacklisted: bool, recording: bool) -> bool {
     blacklisted && !recording
 }
 
 /// [`start_held_back_when`] with this process's cached reads.
 pub fn start_held_back(recording: bool) -> bool {
     start_held_back_when(blacklisted(), recording)
+}
+
+/// Sets the cached read for a test that drives the Windows hook's own gate,
+/// whose decisions read it directly as the taps do. Nextest runs each test
+/// in its own process; a threaded test must still put the cache back before
+/// it asserts. (Linux's gate takes the read as a parameter instead.)
+#[cfg(test)]
+pub(crate) fn set_blacklisted_for_test(blacklisted: bool) {
+    BLACKLISTED.store(blacklisted, Ordering::Release);
 }
 
 /// Whether a dictation-kind `action` must not start a capture while the app
@@ -123,7 +142,7 @@ fn refresh() {
         BLACKLISTED.store(false, Ordering::Release);
         return;
     };
-    // No apps chosen blacklists nowhere: stay clear without asking macOS
+    // No apps chosen blacklists nowhere: stay clear without asking the OS
     // who is in front, on the poll and the activation observation alike.
     if apps.is_empty() {
         BLACKLISTED.store(false, Ordering::Release);
@@ -136,13 +155,25 @@ fn refresh() {
 }
 
 /// The frontmost app other than Hex, as `(application, bundle_name)`;
-/// `None` for Hex itself, for no app, and off macOS.
+/// `None` for Hex itself, for no app, and for an app Hex cannot identify,
+/// which then reads as not blacklisted. Windows names it by its executable
+/// stem and Linux by the focused window's application (the process name on
+/// X11, the `.desktop` entry's executable on Wayland compositors with the
+/// foreign-toplevel protocol), the names their application pickers save.
 fn frontmost_other() -> Option<(String, Option<String>)> {
     #[cfg(target_os = "macos")]
     {
         crate::dictation::context::frontmost_other_application()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows::app::foreground_other_process_stem().map(|stem| (stem, None))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux::context::focused_application().map(|app| (app, None))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         None
     }
@@ -247,6 +278,21 @@ mod tests {
     fn hex_itself_never_matches() {
         let apps = ["Hex".to_owned()];
         assert!(!matches(&apps, None, None));
+    }
+
+    /// Windows names the app in front by its executable stem and Linux by
+    /// its process or `.desktop` executable — the names their pickers save —
+    /// so the same list matches there, and an app Hex cannot identify (an
+    /// elevated Windows window it cannot read, a Wayland desktop that
+    /// reports no focused app) never matches: unknown fails open.
+    #[test]
+    fn a_windows_stem_or_linux_process_name_matches_the_picked_name() {
+        let apps = ["chrome".to_owned(), "code".to_owned()];
+        assert!(matches(&apps, Some("chrome"), None));
+        assert!(matches(&apps, Some("code"), None));
+        assert!(matches(&apps, Some("Code"), None));
+        assert!(!matches(&apps, Some("firefox"), None));
+        assert!(!matches(&apps, None, None), "unknown fails open");
     }
 
     /// The taps' rule (Caps Lock press/edge, microphone key): in a listed

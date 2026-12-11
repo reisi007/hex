@@ -5,7 +5,10 @@
 //! hands-free) so illegal combinations such as `locked && active` or stale
 //! `pressed_at_ms` cannot be represented.
 
-use super::{DOUBLE_TAP_WINDOW_MS, DictationFlavour, HotkeyAction};
+use super::{
+    CallbackState, DOUBLE_TAP_WINDOW_MS, DictationFlavour, Disposition, HotkeyAction,
+    WindowsHotkey, send_event,
+};
 
 /// The capture's legal states: idle (optionally holding the last release for a
 /// double tap), armed on the silent first tap of double-tap-only, physically
@@ -74,9 +77,43 @@ impl CaptureState {
         matches!(self.phase, Capture::Armed { .. } | Capture::Held { .. })
     }
 
-    #[cfg(test)]
+    /// Whether a capture records (held or locked hands-free): its finishing
+    /// press is never held back by Labs › Dictation blacklist.
     pub(super) fn is_recording(&self) -> bool {
         matches!(self.phase, Capture::Held { .. } | Capture::Locked { .. })
+    }
+
+    /// Whether a fresh start is held back by Labs › Dictation blacklist:
+    /// a listed app is in front and no capture records. Unknown reads as
+    /// not blacklisted (see `app_blacklist::blacklisted`).
+    pub(super) fn start_held_back(&self) -> bool {
+        crate::app_blacklist::start_held_back(self.is_recording())
+    }
+
+    /// Labs › Dictation blacklist, for a would-be start: held back (and any
+    /// pending double tap disarmed, so the next press elsewhere does not
+    /// lock on this press's release) when a listed app is in front and no
+    /// capture records, whose finishing press must still pass. Unknown
+    /// reads as not blacklisted; an elevated app's input is UIPI-hidden
+    /// from this hook anyway, so no press arrives to gate there either.
+    pub(super) fn hold_back_start(&mut self) -> bool {
+        if self.start_held_back() {
+            self.disarm_pending();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Drops a pending double tap's first release, as a blacklisted start's
+    /// pass-through does, so the next press elsewhere does not lock on it.
+    pub(super) fn disarm_pending(&mut self) {
+        if let Capture::Idle {
+            last_release_ms, ..
+        } = &mut self.phase
+        {
+            *last_release_ms = None;
+        }
     }
 
     pub(super) fn is_locked(&self) -> bool {
@@ -213,6 +250,90 @@ impl CaptureState {
                 };
                 Some(HotkeyAction::Cancel)
             }
+        }
+    }
+}
+
+impl CallbackState {
+    /// Dictate without processing, Labs › Terminal paste, and Labs › Second
+    /// dictation: each key held, locked, and finished like the dictation
+    /// key, owning the capture it starts. `None` when the key is not its
+    /// trigger.
+    pub(super) fn second_dictation(
+        &mut self,
+        vk: u32,
+        is_down: bool,
+        is_up: bool,
+        time: u32,
+        flavour: DictationFlavour,
+    ) -> Option<Disposition> {
+        let (trigger_vk, binding) = match flavour {
+            DictationFlavour::Raw => (self.raw_trigger_vk, self.raw.as_ref()),
+            DictationFlavour::TerminalPaste => {
+                (self.terminal_paste_trigger_vk, self.terminal_paste.as_ref())
+            }
+            DictationFlavour::Second => (self.second_trigger_vk, self.second.as_ref()),
+            DictationFlavour::Normal => return None,
+        };
+        let trigger_down = self.second_trigger_down(flavour);
+        let matches = binding.is_some_and(|binding| self.holds(binding));
+        let triggered = trigger_vk == Some(vk)
+            && (trigger_down
+                || (is_down && !self.dirty && !self.capture.owned_by_other(flavour) && matches));
+        if !triggered {
+            return None;
+        }
+        if is_down && !trigger_down && self.capture.hold_back_start() {
+            return Some(Disposition::Pass);
+        }
+        let menu = binding.is_some_and(WindowsHotkey::holds_menu_modifier);
+        let required_down = binding.is_some_and(|binding| self.holds_any_required(binding));
+        // Every key-down of the trigger masks its menu modifier's release,
+        // auto-repeats included: `process_button` clears the flag on each
+        // non-modifier key-down before this runs, and a held capture over
+        // the repeat delay must not leak a bare Alt/Win release. Dictation
+        // and Paste Last do the same before their first-press checks.
+        self.mask_release |= is_down && menu;
+        if is_down && !trigger_down {
+            self.set_second_trigger_down(flavour, true);
+            self.capture.claim(flavour);
+            let was_locked = self.capture.is_locked();
+            if let Some(action) =
+                self.capture
+                    .press(self.double_tap_enabled, self.double_tap_only, time)
+            {
+                if was_locked {
+                    self.dirty = true;
+                }
+                send_event(self, action, time);
+            }
+        } else if is_up && trigger_down {
+            self.set_second_trigger_down(flavour, false);
+            if let Some(action) = self.capture.release(self.double_tap_enabled, time) {
+                send_event(self, action, time);
+            }
+            if self.dirty && !required_down {
+                self.dirty = false;
+            }
+        }
+        Some(Disposition::Suppress)
+    }
+
+    pub(super) fn second_trigger_down(&self, flavour: DictationFlavour) -> bool {
+        match flavour {
+            DictationFlavour::Raw => self.raw_trigger_down,
+            DictationFlavour::TerminalPaste => self.terminal_paste_trigger_down,
+            DictationFlavour::Second => self.second_trigger_down,
+            DictationFlavour::Normal => false,
+        }
+    }
+
+    pub(super) fn set_second_trigger_down(&mut self, flavour: DictationFlavour, down: bool) {
+        match flavour {
+            DictationFlavour::Raw => self.raw_trigger_down = down,
+            DictationFlavour::TerminalPaste => self.terminal_paste_trigger_down = down,
+            DictationFlavour::Second => self.second_trigger_down = down,
+            DictationFlavour::Normal => {}
         }
     }
 }

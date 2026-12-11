@@ -3967,12 +3967,12 @@ fn labs_groups_follow_each_os() {
     let cases: [(&str, &[&str], &[&str]); 3] = [
         (
             "windows-labs",
-            &["terminal-paste"],
+            &["terminal-paste", "app-blacklist"],
             &["mouse-shortcuts", "microphone-key"],
         ),
         (
             "linux-labs",
-            &["section-key"],
+            &["section-key", "app-blacklist"],
             &["terminal-paste", "microphone-key"],
         ),
         (
