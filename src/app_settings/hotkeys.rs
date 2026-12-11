@@ -1346,6 +1346,30 @@ impl RuntimeHotkeys {
         all[named.len()..].copy_from_slice(&self.extra_dictation);
         all
     }
+
+    /// Every shortcut [`Self::all`] lists but the dictation-kind bindings
+    /// (main, second, raw, and the extra rows): what the suppression tap
+    /// still keeps from the app in front while that app is on Labs ›
+    /// Dictation blacklist's list, so its dictation keys reach it untouched
+    /// and every other shortcut stays Hex's.
+    pub fn all_without_dictation(
+        self,
+    ) -> [Option<RuntimeHotkey>; Self::NAMED + MAX_EXTRA_DICTATION_SHORTCUTS] {
+        let named: [_; Self::NAMED] = [
+            None,
+            self.paste_last,
+            self.capture,
+            self.capture_replay,
+            None,
+            self.typed_text,
+            None,
+            self.model_switch,
+            self.meeting,
+        ];
+        let mut all = [None; Self::NAMED + MAX_EXTRA_DICTATION_SHORTCUTS];
+        all[..named.len()].copy_from_slice(&named);
+        all
+    }
 }
 
 impl AppSettings {

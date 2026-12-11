@@ -1092,6 +1092,25 @@ pub(super) const SCENES: &[Scene] = &[
         ui.modes.picker_target = modes::PickerTarget::YoloMode;
         ui.modes.application_picker_open = true;
     }),
+    // Labs › Dictation blacklist's card while on, excepting two apps.
+    ("mac-labs-app-blacklist", |ui| {
+        labs_with_some_on(ui);
+        ui.settings.labs.app_blacklist = true;
+        ui.settings.labs.app_blacklist_apps = vec!["Messages".into(), "Slack".into()];
+        crate::labs::apply(&ui.settings.labs);
+        ui.lab_store.search = rune::TextEdit::new("blacklist".to_owned());
+    }),
+    // The same card with its Except in picker open over the cards below.
+    ("mac-labs-app-blacklist-picker", |ui| {
+        labs_with_some_on(ui);
+        ui.settings.labs.app_blacklist = true;
+        ui.settings.labs.app_blacklist_apps = vec!["Slack".into()];
+        crate::labs::apply(&ui.settings.labs);
+        ui.lab_store.search = rune::TextEdit::new("blacklist".to_owned());
+        modes::fixture_catalog(ui);
+        ui.modes.picker_target = modes::PickerTarget::AppBlacklist;
+        ui.modes.application_picker_open = true;
+    }),
     // Labs › Transcribe dropped audio: a file Hex reads held over the window,
     // and one file at 42% with two behind it.
     ("drop-hover", |ui| {

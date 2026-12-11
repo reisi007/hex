@@ -1,5 +1,6 @@
-//! The application picker Modes and Labs › YOLO mode share: a popover over
-//! the cards below its +, closed by a pick, a click outside, or Escape.
+//! The application picker Modes, Labs › YOLO mode, and Labs › Dictation
+//! blacklist share: a popover over the cards below its +, closed by a pick,
+//! a click outside, or Escape.
 
 use super::*;
 
@@ -65,6 +66,30 @@ fn the_yolo_mode_picker_closes_on_a_pick_a_click_outside_or_escape() {
     dismisses_every_way(rt, "open-yolo-mode-picker", "Firefox", |ui| {
         ui.settings.labs.yolo_mode_apps.clone()
     });
+}
+
+#[test]
+fn the_app_blacklist_picker_closes_on_a_pick_a_click_outside_or_escape() {
+    let mut rt = runtime("mac-labs-app-blacklist-picker", true, PANE_SIZE);
+    rt.state.modes.application_picker_open = false;
+    rt.invalidate();
+    settle(&mut rt);
+    dismisses_every_way(rt, "open-app-blacklist-picker", "Firefox", |ui| {
+        ui.settings.labs.app_blacklist_apps.clone()
+    });
+}
+
+#[test]
+fn the_app_blacklist_picker_floats_below_its_button_past_the_card() {
+    let rt = runtime("mac-labs-app-blacklist-picker", true, PANE_SIZE);
+    let button = element(&rt, "open-app-blacklist-picker").rect;
+    let picker = element(&rt, "application-picker").rect;
+    let card = element(&rt, "lab-card-app-blacklist").rect;
+    assert!(picker[1] >= button[1] + button[3], "it opens below the +");
+    assert!(
+        picker[1] + picker[3] > card[1] + card[3],
+        "it reaches past the card instead of growing it: {picker:?} in {card:?}"
+    );
 }
 
 #[test]

@@ -138,15 +138,7 @@ pub fn sends(application: Option<&str>, bundle_name: Option<&str>) -> bool {
 /// No apps chosen sends anywhere; otherwise the frontmost app must match
 /// one as a Mode's application does, and an unknown app never sends.
 fn in_app(apps: &[String], application: Option<&str>, bundle_name: Option<&str>) -> bool {
-    if apps.is_empty() {
-        return true;
-    }
-    let context = crate::dictation::context::ContextSnapshot {
-        application: application.map(str::to_owned),
-        bundle_name: bundle_name.map(str::to_owned),
-        ..Default::default()
-    };
-    apps.iter().any(|app| context.application_is(app))
+    apps.is_empty() || crate::app_blacklist::matches(apps, application, bundle_name)
 }
 
 #[cfg(test)]
