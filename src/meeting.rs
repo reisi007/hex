@@ -60,7 +60,7 @@ mod export_name;
 mod finish;
 pub(crate) mod finished_events;
 pub(crate) mod generator;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub(crate) mod import;
 mod language;
 #[cfg(any(target_os = "windows", test))]
@@ -222,7 +222,7 @@ pub enum MeetingRequest {
     Toggle,
     /// Regenerate Apple Intelligence notes for a completed meeting.
     Summarize(String),
-    /// Import a local audio file as a meeting (macOS; Labs › Import audio).
+    /// Import a local audio file as a meeting (macOS, Linux, and Windows; Labs › Import audio).
     Import(PathBuf),
     /// Delete selected lines from a saved meeting's transcript
     /// (Labs › Delete transcript lines).

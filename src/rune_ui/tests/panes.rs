@@ -2237,10 +2237,17 @@ fn the_selection_bar_only_warns_about_notes_that_exist() {
 fn graduated_meeting_settings_and_import_follow_each_os() {
     for (scene, speaker_names, import) in [
         ("mac-settings", true, true),
-        ("windows-settings", true, false),
-        ("portal", false, false),
+        ("windows-settings", true, true),
+        ("portal", false, true),
     ] {
         let mut rt = runtime(scene, true, (980.0, 2600.0));
+        if scene == "portal" {
+            // The portal fixture's Local host would adopt the real meetings
+            // store over the fixture below; the other scenes preview on a
+            // Fixture host, so pin portal to Linux preview data as they are.
+            rt.state.platform = platform::PlatformState::preview(platform::Capabilities::LINUX);
+            rt.state.host = PlatformHost::Fixture(Vec::new());
+        }
         rt.state.settings.meetings.enabled = true;
         rt.state.pane = Pane::Meetings;
         rt.state.meetings.view = super::super::meetings::View::Settings;
@@ -2263,7 +2270,7 @@ fn graduated_meeting_settings_and_import_follow_each_os() {
         tap(&mut rt, "meeting-live-chapters");
         assert!(!rt.state.settings.meetings.live_chapters);
 
-        // Without an active recording, macOS offers Import audio… beside Start recording.
+        // Without an active recording, all desktop platforms offer Import audio… beside Start recording.
         rt.state.meetings = super::super::meetings::MeetingsPane::fixture();
         rt.state.meetings.meetings.retain(|m| !m.status.is_active());
         rt.state.meetings.view = super::super::meetings::View::Recordings;

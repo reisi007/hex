@@ -63,7 +63,7 @@ pub(crate) enum ControllerCommand {
     /// Discard from the recording capsule's ✕: stop capture, skip the final
     /// transcript, and move the recording to the Trash.
     Discard,
-    /// Import a local audio file as a meeting (macOS; Labs › Import audio).
+    /// Import a local audio file as a meeting (macOS, Linux, and Windows; Labs › Import audio).
     Import(PathBuf),
     /// Delete selected lines from a saved meeting's transcript
     /// (Labs › Delete transcript lines).
@@ -159,7 +159,7 @@ pub(crate) enum ControllerEvent {
         title: String,
         error: String,
     },
-    /// An audio file could not be imported as a meeting (macOS).
+    /// An audio file could not be imported as a meeting (macOS, Linux, and Windows).
     ImportFailed {
         error: String,
     },

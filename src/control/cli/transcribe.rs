@@ -1,7 +1,9 @@
 //! `hex transcribe <file>`: a saved recording through the running Hex's
 //! local API, or with no Hex running through an embedded service this
 //! command starts and stops ([`super::embedded`]). Nothing is pasted, saved
-//! to History, or processed, and this process never loads a model.
+//! to History, or processed, and this process never loads a model. `--copy`
+//! additionally puts the finished transcript on the clipboard in this
+//! process, and fails the command when no clipboard takes it.
 //!
 //! A file of any length is read in pieces of at most 30 s
 //! ([`crate::transcription::pieces`]) and their text is joined with one space:
@@ -37,13 +39,274 @@ pub(super) fn run(
     file: std::path::PathBuf,
     model: Option<String>,
     language: Option<String>,
+    copy: bool,
     output: Output,
 ) -> u8 {
     embedded::exit_on_interrupt();
     let reply = transcribe(&file, model, language, output.json);
+    let reply = with_copy(reply, copy, copy_to_clipboard);
     embedded::done();
     progress::clear();
     print(reply, output)
+}
+
+/// `--copy`: a finished transcript also goes to the clipboard. A copy that
+/// fails answers `failed` instead of the transcript, so nothing is printed
+/// that was not copied; any other reply (no speech, a refusal) is unchanged
+/// and copies nothing.
+fn with_copy(
+    reply: ControlReply,
+    copy: bool,
+    copy_fn: impl FnOnce(&str) -> Result<(), String>,
+) -> ControlReply {
+    let ControlReply::Transcript { text } = &reply else {
+        return reply;
+    };
+    if !copy {
+        return reply;
+    }
+    match copy_fn(text) {
+        Ok(()) => reply,
+        Err(reason) => ControlReply::error(
+            "failed",
+            format!("couldn't copy the transcript to the clipboard: {reason}"),
+        ),
+    }
+}
+
+/// Puts `text` on the clipboard from this short-lived process: the system
+/// pasteboard on macOS and Windows, `wl-copy` on Wayland (it forks a
+/// background owner of the selection), and `xclip`/`xsel` on X11 (spawned
+/// detached, serving the selection after this process exits).
+#[cfg(target_os = "linux")]
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    use crate::linux::session::LinuxSession;
+
+    match linux_helper(LinuxSession::detect()) {
+        LinuxHelper::WlCopy => wayland_copy(text),
+        LinuxHelper::X11 => x11_copy(text),
+    }
+}
+
+/// Which helper a Linux session takes. `LinuxSession::detect` falls back to
+/// X11 when no Wayland display is named, so a display-less session still
+/// reaches `x11_copy`, whose helpers then fail with both named.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LinuxHelper {
+    WlCopy,
+    X11,
+}
+
+#[cfg(target_os = "linux")]
+fn linux_helper(session: crate::linux::session::LinuxSession) -> LinuxHelper {
+    use crate::linux::session::LinuxSession;
+
+    match session {
+        LinuxSession::Wayland => LinuxHelper::WlCopy,
+        LinuxSession::X11 => LinuxHelper::X11,
+    }
+}
+
+/// How long `wl-copy` may take to accept the transcript, as in
+/// `linux::paste::run_helper`.
+#[cfg(target_os = "linux")]
+const HELPER_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long an X11 helper may run before still-running counts as serving
+/// the selection (its job) rather than failing.
+#[cfg(target_os = "linux")]
+const X11_GRACE: Duration = Duration::from_millis(500);
+
+#[cfg(target_os = "linux")]
+fn wayland_copy(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    let mut child = crate::desktop::background_process::command("wl-copy")
+        .args(["--type", "text/plain;charset=utf-8"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "wl-copy is not installed; install the wl-clipboard package".to_owned()
+            } else {
+                format!("wl-copy couldn't start: {error}")
+            }
+        })?;
+    // The write runs on its own thread so a stalled pipe cannot bypass the
+    // deadline polled below; it reports its result over the channel.
+    let mut stdin = child.stdin.take().expect("stdin was piped");
+    let (tx, rx) = mpsc::channel();
+    let bytes = text.as_bytes().to_vec();
+    std::thread::spawn(move || {
+        let result = stdin.write_all(&bytes).and_then(|()| stdin.flush());
+        drop(stdin);
+        let _ = tx.send(result);
+    });
+    let deadline = Instant::now() + HELPER_TIMEOUT;
+    let mut writer: Option<std::io::Result<()>> = None;
+    loop {
+        if writer.is_none() {
+            match rx.try_recv() {
+                Ok(result) => writer = Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    writer = Some(Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "wl-copy writer stopped",
+                    )));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return Err(
+                        "wl-copy couldn't take the transcript; install wl-clipboard".to_owned()
+                    );
+                }
+                if writer.is_none() {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    writer = Some(match rx.recv_timeout(remaining) {
+                        Ok(result) => result,
+                        Err(_) => Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "wl-copy writer timed out",
+                        )),
+                    });
+                }
+                return match writer {
+                    Some(Ok(())) => Ok(()),
+                    // wl-copy exits 0 only after forking the selection owner
+                    // with the full input, so a broken pipe after that success
+                    // exit is a trailing flush against a closed pipe: the
+                    // selection was already taken.
+                    Some(Err(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                    Some(Err(error)) => {
+                        Err(format!("wl-copy couldn't take the transcript: {error}"))
+                    }
+                    None => Err("wl-copy couldn't finish taking the transcript".to_owned()),
+                };
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("wl-copy couldn't finish taking the transcript".to_owned());
+                }
+                // A writer error other than BrokenPipe (the child closing its
+                // stdin early, which its exit status will judge) is terminal.
+                if let Some(Err(error)) = &writer
+                    && error.kind() != std::io::ErrorKind::BrokenPipe
+                {
+                    let error = error.to_string();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("wl-copy couldn't take the transcript: {error}"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("wl-copy couldn't finish: {error}"));
+            }
+        }
+    }
+}
+
+/// Polls `child` for up to `timeout`, returning its exit status if it exits
+/// within the grace and `None` while it is still running at the deadline.
+#[cfg(target_os = "linux")]
+fn poll_exit(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    use std::time::Instant;
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn x11_copy(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    // Success here means the helper accepted stdin and did not immediately
+    // fail: still running after the grace is the helper serving the
+    // selection indefinitely, which is intended. An immediate failure or a
+    // refused write falls through to the next helper.
+    let mut failures = Vec::new();
+    for (program, args) in [
+        ("xclip", ["-selection", "clipboard"].as_slice()),
+        ("xsel", ["--clipboard", "--input"].as_slice()),
+    ] {
+        let spawned = crate::desktop::background_process::command(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Ok(mut child) => {
+                let mut stdin = child.stdin.take().expect("stdin was piped");
+                let written = stdin
+                    .write_all(text.as_bytes())
+                    .and_then(|()| stdin.flush());
+                drop(stdin);
+                if let Err(error) = written {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    failures.push(format!("{program} couldn't take the transcript: {error}"));
+                    continue;
+                }
+                match poll_exit(&mut child, X11_GRACE) {
+                    Ok(Some(status)) if status.success() => return Ok(()),
+                    Ok(Some(status)) => failures.push(format!("{program} exited with {status}")),
+                    Ok(None) => return Ok(()),
+                    Err(error) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        failures.push(format!("{program} couldn't be checked: {error}"));
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                failures.push(format!("{program} is not installed"));
+            }
+            Err(error) => return Err(format!("{program} couldn't start: {error}")),
+        }
+    }
+    Err(format!(
+        "neither xclip nor xsel took the transcript: {}",
+        failures.join("; ")
+    ))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(text.to_owned()))
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn copy_to_clipboard(_text: &str) -> Result<(), String> {
+    Err("unsupported on this OS".to_owned())
 }
 
 fn transcribe(
@@ -468,6 +731,65 @@ mod tests {
             matches!(reply, ControlReply::Transcript { ref text } if text == "one two"),
             "{reply:?}"
         );
+    }
+
+    #[test]
+    fn a_copied_transcript_stays_the_reply() {
+        let reply = ControlReply::Transcript {
+            text: "hello".into(),
+        };
+        let reply = with_copy(reply, true, |text| {
+            assert_eq!(text, "hello");
+            Ok(())
+        });
+        assert!(
+            matches!(reply, ControlReply::Transcript { ref text } if text == "hello"),
+            "{reply:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_copy_prints_no_transcript() {
+        let reply = ControlReply::Transcript {
+            text: "hello".into(),
+        };
+        let reply = with_copy(reply, true, |_| Err("no clipboard".into()));
+        assert!(
+            matches!(reply, ControlReply::Error { ref code, .. } if code == "failed"),
+            "{reply:?}"
+        );
+        let (_, message) = error(reply);
+        assert!(message.contains("clipboard"), "{message}");
+        assert!(message.contains("no clipboard"), "{message}");
+        assert!(!message.contains("hello"), "{message}");
+    }
+
+    #[test]
+    fn nothing_copies_without_the_flag_or_a_transcript() {
+        let reply = ControlReply::Transcript {
+            text: "hello".into(),
+        };
+        let reply = with_copy(reply, false, |_| panic!("copied without --copy"));
+        assert!(
+            matches!(reply, ControlReply::Transcript { .. }),
+            "{reply:?}"
+        );
+
+        let reply = ControlReply::error("no-speech", "no speech was heard");
+        let reply = with_copy(reply, true, |_| panic!("copied a non-transcript"));
+        assert!(
+            matches!(reply, ControlReply::Error { ref code, .. } if code == "no-speech"),
+            "{reply:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_session_takes_wl_copy_and_x11_session_takes_the_x11_helpers() {
+        use crate::linux::session::LinuxSession;
+
+        assert_eq!(linux_helper(LinuxSession::Wayland), LinuxHelper::WlCopy);
+        assert_eq!(linux_helper(LinuxSession::X11), LinuxHelper::X11);
     }
     fn error(reply: ControlReply) -> (String, String) {
         match reply {

@@ -42,7 +42,7 @@ hex
 │   └── start|toggle --mic <name>  Labs (macOS): record this dictation from that microphone (below)
 ├── paste-last                     paste the last dictation (Option-Shift-V); refused while recording
 ├── typed-text                     Labs › Transform typed text (Linux): replace the focused field's text
-├── transcribe <file> [--model <id>] [--language L]  print an audio or video file's transcript
+├── transcribe <file> [--model <id>] [--language L] [--copy]  print an audio or video file's transcript
 ├── meetings
 │   ├── record [--title T]         as the menu bar's Record Meeting; needs meetings.enabled
 │   │                              (busy while the last meeting stops or transcribes)
@@ -237,7 +237,11 @@ it is installed), and only a file with no speech at all answers `no-speech`
 `transcript` status `dictation stop --print` uses); a progress line goes to
 stderr only when it is a terminal. Ctrl-C ends the command and its service,
 printing nothing, with exit 130. It never pastes, records History, runs mode
-processing, or logs the transcript.
+processing, or logs the transcript — with one exception: `--copy` also puts
+the finished transcript on the clipboard (the system clipboard on macOS and
+Windows; `wl-copy` on Wayland, `xclip` or `xsel` on X11). A copying failure
+answers `failed` (exit 1) and prints no transcript, and nothing is copied on
+`no-speech` or any earlier failure.
 
 `completions <shell>` prints a completion script for `hex` to stdout and
 nothing else. The script is

@@ -697,7 +697,7 @@ fn choose_import(ui: &mut Ui) {
             title: tr("Import audio").into(),
             target: Target::File(vec![Filter {
                 label: tr("Audio files").into(),
-                extensions: &["wav", "m4a", "mp3", "aiff", "aif", "caf"],
+                extensions: crate::transcription::file_transcript::EXTENSIONS,
             }]),
             directory: dirs::audio_dir(),
         },

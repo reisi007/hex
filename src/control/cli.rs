@@ -112,7 +112,8 @@ pub enum ControlCli {
     ///
     /// Reads WAV, M4A/MP4/MOV (AAC, ALAC), CAF, AIFF, MP3, FLAC, Ogg and
     /// WebM (Vorbis, Opus). Works with Hex stopped. Nothing is pasted, saved
-    /// to History, or processed.
+    /// to History, or processed, unless `--copy` puts the text on the
+    /// clipboard as well.
     Transcribe {
         /// The recording to transcribe.
         file: std::path::PathBuf,
@@ -122,6 +123,9 @@ pub enum ControlCli {
         /// A language the model supports (default: the saved language).
         #[arg(long)]
         language: Option<String>,
+        /// Copy the transcript to the clipboard as well as printing it.
+        #[arg(long)]
+        copy: bool,
         #[command(flatten)]
         output: Output,
     },
@@ -490,8 +494,9 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
             file,
             model,
             language,
+            copy,
             output,
-        } => transcribe::run(file, model, language, output),
+        } => transcribe::run(file, model, language, copy, output),
         ControlCli::Screenshot { pick, output } => {
             send(ControlCommand::Screenshot { pick }, output)
         }
