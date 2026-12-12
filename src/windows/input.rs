@@ -338,85 +338,6 @@ impl CallbackState {
         self.modifiers
             .holds_any_required(binding, &self.raw_modifiers)
     }
-
-    /// Dictate without processing, Labs › Terminal paste, and Labs › Second
-    /// dictation: each key held, locked, and finished like the dictation
-    /// key, owning the capture it starts. `None` when the key is not its
-    /// trigger.
-    fn second_dictation(
-        &mut self,
-        vk: u32,
-        is_down: bool,
-        is_up: bool,
-        time: u32,
-        flavour: DictationFlavour,
-    ) -> Option<Disposition> {
-        let (trigger_vk, binding) = match flavour {
-            DictationFlavour::Raw => (self.raw_trigger_vk, self.raw.as_ref()),
-            DictationFlavour::TerminalPaste => {
-                (self.terminal_paste_trigger_vk, self.terminal_paste.as_ref())
-            }
-            DictationFlavour::Second => (self.second_trigger_vk, self.second.as_ref()),
-            DictationFlavour::Normal => return None,
-        };
-        let trigger_down = self.second_trigger_down(flavour);
-        let matches = binding.is_some_and(|binding| self.holds(binding));
-        let triggered = trigger_vk == Some(vk)
-            && (trigger_down
-                || (is_down && !self.dirty && !self.capture.owned_by_other(flavour) && matches));
-        if !triggered {
-            return None;
-        }
-        let menu = binding.is_some_and(WindowsHotkey::holds_menu_modifier);
-        let required_down = binding.is_some_and(|binding| self.holds_any_required(binding));
-        // Every key-down of the trigger masks its menu modifier's release,
-        // auto-repeats included: `process_button` clears the flag on each
-        // non-modifier key-down before this runs, and a held capture over
-        // the repeat delay must not leak a bare Alt/Win release. Dictation
-        // and Paste Last do the same before their first-press checks.
-        self.mask_release |= is_down && menu;
-        if is_down && !trigger_down {
-            self.set_second_trigger_down(flavour, true);
-            self.capture.claim(flavour);
-            let was_locked = self.capture.is_locked();
-            if let Some(action) =
-                self.capture
-                    .press(self.double_tap_enabled, self.double_tap_only, time)
-            {
-                if was_locked {
-                    self.dirty = true;
-                }
-                send_event(self, action, time);
-            }
-        } else if is_up && trigger_down {
-            self.set_second_trigger_down(flavour, false);
-            if let Some(action) = self.capture.release(self.double_tap_enabled, time) {
-                send_event(self, action, time);
-            }
-            if self.dirty && !required_down {
-                self.dirty = false;
-            }
-        }
-        Some(Disposition::Suppress)
-    }
-
-    fn second_trigger_down(&self, flavour: DictationFlavour) -> bool {
-        match flavour {
-            DictationFlavour::Raw => self.raw_trigger_down,
-            DictationFlavour::TerminalPaste => self.terminal_paste_trigger_down,
-            DictationFlavour::Second => self.second_trigger_down,
-            DictationFlavour::Normal => false,
-        }
-    }
-
-    fn set_second_trigger_down(&mut self, flavour: DictationFlavour, down: bool) {
-        match flavour {
-            DictationFlavour::Raw => self.raw_trigger_down = down,
-            DictationFlavour::TerminalPaste => self.terminal_paste_trigger_down = down,
-            DictationFlavour::Second => self.second_trigger_down = down,
-            DictationFlavour::Normal => {}
-        }
-    }
 }
 
 static CALLBACK_STATE: Mutex<Option<CallbackState>> = Mutex::new(None);
@@ -1149,19 +1070,23 @@ fn process_button(
                         && !state.capture.owned_by_other(DictationFlavour::Normal)
                         && state.holds(&state.binding)
                     {
-                        state.trigger_down = true;
-                        suppressed = !state.share_trigger;
-                        state.capture.claim(DictationFlavour::Normal);
-                        let was_locked = state.capture.is_locked();
-                        if let Some(action) = state.capture.press(
-                            state.double_tap_enabled,
-                            state.double_tap_only,
-                            time,
-                        ) {
-                            if was_locked {
-                                state.dirty = true;
+                        // Labs › Dictation blacklist: `hold_back_start`
+                        // stands a listed app's start down untouched.
+                        if !state.capture.hold_back_start() {
+                            state.trigger_down = true;
+                            suppressed = !state.share_trigger;
+                            state.capture.claim(DictationFlavour::Normal);
+                            let was_locked = state.capture.is_locked();
+                            if let Some(action) = state.capture.press(
+                                state.double_tap_enabled,
+                                state.double_tap_only,
+                                time,
+                            ) {
+                                if was_locked {
+                                    state.dirty = true;
+                                }
+                                send_event(state, action, time);
                             }
-                            send_event(state, action, time);
                         }
                     }
                     // The key is Hex's own only once the shortcut fired: Labs

@@ -404,3 +404,42 @@ fn inhibiting_shortcuts_forgets_every_held_key() {
         "the next press fires again"
     );
 }
+
+/// Labs › Dictation blacklist: a modifier-only start in a listed app passes
+/// untouched and unmasked and starts nothing, while the finishing press of
+/// a locked capture reaches the listener from a listed app too. The cache
+/// is put back before any assert. Nextest runs this test in its own
+/// process, and `state_lock` still serializes threaded runs.
+#[test]
+fn a_blacklisted_start_passes_untouched_but_a_finish_still_fires() {
+    let _state = state_lock();
+
+    crate::app_blacklist::set_blacklisted_for_test(true);
+    let mut rig = Rig::keyless(WindowsHotkey::default(), None, false);
+    let pressed = rig.down(VK_LMENU);
+    let started = rig.next();
+    let released = rig.up(VK_LMENU);
+    let after_release = rig.next();
+    drop(rig);
+
+    crate::app_blacklist::set_blacklisted_for_test(false);
+    let mut rig = Rig::keyless(WindowsHotkey::default(), None, true);
+    rig.down(VK_LMENU);
+    let locked_started = rig.next();
+    rig.up(VK_LMENU);
+    crate::app_blacklist::set_blacklisted_for_test(true);
+    rig.down(VK_LMENU);
+    let finished = rig.next();
+    crate::app_blacklist::set_blacklisted_for_test(false);
+
+    assert_eq!(pressed, Disposition::Pass);
+    assert_eq!(started, None, "a listed app starts nothing");
+    assert_eq!(released, Disposition::Pass, "its release is the app's too");
+    assert_eq!(after_release, None);
+    assert_eq!(locked_started, Some(HotkeyAction::Start));
+    assert_eq!(
+        finished,
+        Some(HotkeyAction::Finish),
+        "the finishing press fires while recording"
+    );
+}

@@ -493,7 +493,7 @@ impl Feature {
                 "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak"
             }
             Self::AppBlacklist => {
-                "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else"
+                "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else. On Wayland, the desktop consumes the shortcut instead of passing the key to the app"
             }
         }
     }

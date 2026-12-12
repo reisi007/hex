@@ -1285,9 +1285,11 @@
       "groupTitle": "Shortcuts",
       "id": "app-blacklist",
       "oses": [
-        "macos"
+        "macos",
+        "windows",
+        "linux"
       ],
-      "summary": "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else",
+      "summary": "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else. On Wayland, the desktop consumes the shortcut instead of passing the key to the app",
       "title": "Dictation blacklist"
     }
   ]

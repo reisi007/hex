@@ -390,7 +390,8 @@ pub struct LabsSettings {
     /// Modes match; empty means every app.
     pub yolo_mode_apps: Vec<String>,
     /// In the apps Labs › Dictation blacklist lists, the dictation shortcut
-    /// does nothing and its key goes to the app (macOS).
+    /// does nothing; where the platform can pass the key through (macOS,
+    /// Windows, X11) it goes to the app instead.
     pub app_blacklist: bool,
     /// The apps Labs › Dictation blacklist lists, by the names Modes match;
     /// empty means no app is blacklisted.
