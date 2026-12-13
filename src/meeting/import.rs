@@ -1,14 +1,21 @@
-//! Import a local audio file as a meeting (macOS; Meetings › Import audio…).
+//! Import a local audio file as a meeting (macOS, Linux, and Windows;
+//! Meetings › Import audio…).
 //!
-//! The native bridge decodes the file to 16 kHz mono float WAV in bounded
-//! blocks, then the meeting is written exactly as a recording's would be:
+//! The file is decoded to 16 kHz mono float WAV in bounded blocks — on
+//! macOS through the native bridge first, with the pieces reader
+//! `hex transcribe` uses as its fallback, and on Linux and Windows
+//! through that reader alone — then the meeting is written exactly as a
+//! recording's would be:
 //! its audio is the system track, the microphone track is empty, and the
 //! existing final pass transcribes, exports, and publishes it.
 
+#[cfg(target_os = "macos")]
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::fs;
+#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::ptr;
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -18,10 +25,12 @@ use super::{
     SAMPLE_RATE, TrackManifest, create_empty_track, finish::finish_transcription, now_ms, root,
     set_owner_only, sync_directory, sync_file, write_manifest,
 };
+use crate::transcription::file_transcript::{EXTENSIONS, FORMATS};
 
-/// The extensions the picker offers and the native decoder reads.
-const EXTENSIONS: &[&str] = &["wav", "m4a", "mp3", "aiff", "aif", "caf"];
-
+// The extensions the picker offers are file_transcript::EXTENSIONS: every
+// container `hex transcribe` and Labs › Transcribe dropped audio read, so an
+// imported file and a transcribed one start from the same kinds.
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     /// Converts `input` to a 16 kHz mono float WAV at `output`, answering 0
     /// on success and a message in `error` otherwise. `cancelled` is asked
@@ -43,7 +52,7 @@ pub(crate) fn import(source: &Path) -> Result<MeetingManifest> {
     }
     if !is_supported(source) {
         return Err(eyre!(
-            "{} is not a supported audio file; choose a WAV, M4A, MP3, AIFF, or CAF file",
+            "{} is not a supported audio file; choose a {FORMATS} file",
             source.display()
         ));
     }
@@ -202,7 +211,10 @@ fn wav_samples(path: &Path) -> Result<u64> {
 /// Decodes through the native bridge and, when it stops partway (Core Audio
 /// can refuse a block mid-file in an AAC `.m4a` that `hex transcribe` reads
 /// whole), decodes the same file again through the pieces reader `hex
-/// transcribe` uses. A file neither reads keeps the native error.
+/// transcribe` uses. A file neither reads keeps the native error. Linux and
+/// Windows have no native bridge, so they decode through the pieces reader
+/// alone.
+#[cfg(target_os = "macos")]
 fn decode(input: &Path, output: &Path) -> Result<()> {
     let native = match decode_natively(input, output) {
         Ok(()) => return Ok(()),
@@ -224,6 +236,13 @@ fn decode(input: &Path, output: &Path) -> Result<()> {
             Err(native)
         }
     }
+}
+
+/// Linux and Windows decode an imported file through the pieces reader
+/// alone, the reader `hex transcribe` uses.
+#[cfg(not(target_os = "macos"))]
+fn decode(input: &Path, output: &Path) -> Result<()> {
+    decode_in_pieces(input, output)
 }
 
 /// Writes `input` as a 16 kHz mono float WAV at `output` one piece at a
@@ -257,6 +276,7 @@ fn decode_in_pieces(input: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn decode_natively(input: &Path, output: &Path) -> Result<()> {
     let input = CString::new(input.as_os_str().as_bytes())?;
     let output = CString::new(output.as_os_str().as_bytes())?;
@@ -275,6 +295,7 @@ fn decode_natively(input: &Path, output: &Path) -> Result<()> {
 }
 
 /// The bridge's cancellation check: Hex's own quit flag.
+#[cfg(target_os = "macos")]
 extern "C" fn hex_is_quitting() -> c_int {
     if crate::desktop::process_exit::quitting() {
         1
@@ -283,6 +304,7 @@ extern "C" fn hex_is_quitting() -> c_int {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn take_error(error: *mut c_char) -> color_eyre::Report {
     if error.is_null() {
         return eyre!("Hex could not read this audio file");
@@ -301,6 +323,8 @@ fn take_error(error: *mut c_char) -> color_eyre::Report {
 mod tests {
     use super::*;
 
+    /// Every kind `hex transcribe` reads is importable, under the spelling
+    /// the pieces reader accepts (case-insensitive); anything else is not.
     #[test]
     fn only_the_listed_audio_files_are_imported() {
         for extension in EXTENSIONS {
@@ -310,7 +334,11 @@ mod tests {
                 extension.to_uppercase()
             ))));
         }
-        assert!(!is_supported(Path::new("call.mp4")));
+        assert!(is_supported(Path::new("call.mp4")), "a video's soundtrack");
+        assert!(is_supported(Path::new("call.flac")));
+        assert!(is_supported(Path::new("call.webm")));
+        assert!(!is_supported(Path::new("call.wma")));
+        assert!(!is_supported(Path::new("call.txt")));
         assert!(!is_supported(Path::new("call")));
     }
 
@@ -321,7 +349,7 @@ mod tests {
     }
 
     /// A 1 s stereo 44.1 kHz WAV with a different tone on each channel.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     fn write_stereo_wav(path: &Path, bits: u16, format: hound::SampleFormat) {
         let mut writer = hound::WavWriter::create(
             path,
@@ -357,7 +385,7 @@ mod tests {
         writer.finalize().unwrap();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     fn test_directory(name: &str) -> std::path::PathBuf {
         let directory =
             std::env::temp_dir().join(format!("hex-meeting-import-{name}-{}", std::process::id()));
@@ -371,7 +399,7 @@ mod tests {
         assert_decoded_by(decode, input, output);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     fn assert_decoded_by(decoder: fn(&Path, &Path) -> Result<()>, input: &Path, output: &Path) {
         decoder(input, output).expect("decoding a stereo test WAV");
         let mut reader = hound::WavReader::open(output).unwrap();
@@ -421,8 +449,9 @@ mod tests {
     }
 
     /// The fallback a mid-file native read error turns to writes the same
-    /// 16 kHz mono float WAV the native bridge does.
-    #[cfg(target_os = "macos")]
+    /// 16 kHz mono float WAV the native bridge does. On Linux and Windows
+    /// it is the only decoder, so it is tested there too.
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     #[test]
     fn the_fallback_decodes_a_stereo_wav_to_mono_16_khz() {
         let directory = test_directory("pieces");

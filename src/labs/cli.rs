@@ -276,7 +276,7 @@ const GRADUATED: [(&str, &str); 40] = [
     ),
     (
         "meeting-import",
-        "meeting-import graduated: Import audio… is always available in Meetings on macOS now",
+        "meeting-import graduated: Import audio… is always available in Meetings now",
     ),
     (
         "failure-notices",

@@ -81,7 +81,7 @@ pub(super) struct Capabilities {
     /// Automation).
     pub(super) meeting_speaker_names: bool,
     /// Import audio: decode a local audio file into a meeting in Meetings
-    /// (macOS AVFoundation bridge).
+    /// (macOS AVFoundation bridge, Linux and Windows pieces reader).
     pub(super) meeting_import: bool,
     /// Labs › AirPods direct microphone: direct Linux Bluetooth L2CAP/DoAP
     /// dictation capture without switching A2DP into hands-free call audio.
@@ -112,7 +112,7 @@ impl Capabilities {
         screen_vocabulary: false,
         learn_from_corrections: false,
         meeting_speaker_names: false,
-        meeting_import: false,
+        meeting_import: true,
         airpods_direct_capture: true,
         cli_link: false,
     };
@@ -162,7 +162,7 @@ impl Capabilities {
         screen_vocabulary: false,
         learn_from_corrections: false,
         meeting_speaker_names: true,
-        meeting_import: false,
+        meeting_import: true,
         airpods_direct_capture: false,
         cli_link: false,
     };
@@ -665,7 +665,7 @@ impl PlatformState {
 pub(super) enum MeetingRequest {
     Start,
     Stop,
-    /// Import a local audio file as a meeting (macOS; Labs › Import audio).
+    /// Import a local audio file as a meeting (macOS, Linux, and Windows; Labs › Import audio).
     Import(PathBuf),
     /// Delete selected lines from a saved meeting's transcript
     /// (Labs › Delete transcript lines).
@@ -1033,10 +1033,6 @@ const DIFFERENCES: &[(&str, Difference)] = &[
         Difference::Pending(
             "macOS reads call-app speakers through Accessibility and Windows through UI              Automation; Linux has no call-app speaker reader yet",
         ),
-    ),
-    (
-        "meeting_import",
-        Difference::Pending("only macOS links the AVFoundation audio-import decoder bridge so far"),
     ),
     (
         "airpods_direct_capture",

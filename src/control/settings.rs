@@ -170,7 +170,7 @@ fn unknown(name: &str) -> ControlError {
     if name == "labs.meeting_import" {
         return ControlError::new(
             "unknown-setting",
-            "Import audio… in Meetings on macOS no longer needs a lab.",
+            "Import audio… in Meetings no longer needs a lab.",
         );
     }
     if name == "labs.failure_notices" {

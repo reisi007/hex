@@ -41,7 +41,17 @@ impl LocalMeetings {
                 crate::meeting::runtime::request(Controller::Start { title: None })
             }
             MeetingRequest::Stop => crate::meeting::runtime::request(Controller::Stop),
-            MeetingRequest::Import(_) => Err("Importing audio is only available on macOS.".into()),
+            MeetingRequest::Import(path) => {
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                {
+                    crate::meeting::runtime::request(Controller::Import(path))
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+                {
+                    let _ = path;
+                    Err("Importing audio is only available on macOS, Linux, and Windows.".into())
+                }
+            }
             MeetingRequest::DeleteTranscript { id, entries } => {
                 crate::meeting::runtime::request(Controller::DeleteTranscript { id, entries })
             }
