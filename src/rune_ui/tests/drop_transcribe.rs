@@ -1,6 +1,6 @@
 //! Labs › Transcribe dropped audio, headless: the window takes a file only
-//! with the lab on, says what Hex reads for one it can't, and queues what it
-//! takes one at a time on a stand-in worker, so no model loads.
+//! with the lab on, the drag hint says what Hex reads for one it can't, and
+//! queues what it takes one at a time on a stand-in worker, so no model loads.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -376,9 +376,21 @@ fn a_file_hex_cannot_read_is_refused() {
     settle(&mut rt);
     assert!(files_ran(&started).is_empty(), "nothing ran");
     assert!(rt.state.drop.running().is_none());
+    // The drop answers with an error toast: the file by name in its title,
+    // what Hex reads in full underneath — never one truncated line.
+    assert!(rt.find("drop-transcribe-rejected").is_some());
+    let shown = texts(&rt);
     assert!(
-        rt.find("drop-transcribe-rejected").is_some(),
-        "the toast says what Hex reads"
+        shown
+            .iter()
+            .any(|text| text == "Could not transcribe talk.wma"),
+        "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|text| {
+            text == "Hex can transcribe WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or MKV files"
+        }),
+        "the whole formats text, not a cut-off title: {shown:?}"
     );
 }
 
@@ -502,8 +514,8 @@ fn the_transcribe_file_pane_is_in_the_sidebar_only_with_its_lab() {
 }
 
 /// The pane at rest: its title, the header button that opens the file
-/// dialog (presence only, never pressed here: it is a native dialog), and
-/// the kinds of file Hex reads.
+/// dialog (presence only, never pressed here: it is a native dialog), the
+/// drop invitation, and the kinds of file Hex reads.
 #[test]
 fn the_transcribe_file_pane_offers_a_file_choice_and_says_what_hex_reads() {
     let (mut rt, _) = window(true);
@@ -513,6 +525,10 @@ fn the_transcribe_file_pane_offers_a_file_choice_and_says_what_hex_reads() {
     assert!(
         shown.iter().any(|text| text == "Transcribe a file"),
         "{shown:?}"
+    );
+    assert!(
+        shown.iter().any(|text| text == "Drop to save a transcript"),
+        "the pane says dropping works before any drag: {shown:?}"
     );
     assert!(rt.find("transcribe-file-choose").is_some());
     assert!(rt.find("transcribe-file-empty").is_some());
