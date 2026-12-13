@@ -43,14 +43,17 @@ pub(super) static LABS_ICON: Icon = Icon {
 };
 
 /// The main sidebar's panes, in order: General, Output, the Modes editor
-/// while its lab is on, History, Meetings, Annotate, and Voice Filter while
-/// its lab or driver is on.
+/// while its lab is on, History, Transcribe a file while its lab is on,
+/// Meetings, Annotate, and Voice Filter while its lab or driver is on.
 pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
     let mut panes = vec![Pane::General, Pane::Output];
     if Pane::Modes.shown(ui) {
         panes.push(Pane::Modes);
     }
     panes.push(Pane::History);
+    if Pane::TranscribeFile.shown(ui) {
+        panes.push(Pane::TranscribeFile);
+    }
     #[cfg(hex_capture)]
     let optional = [Pane::Meetings, Pane::Annotate, Pane::VoiceFilter];
     #[cfg(not(hex_capture))]

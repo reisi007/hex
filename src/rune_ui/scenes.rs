@@ -1106,6 +1106,13 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.drop_transcribe = true;
         crate::labs::apply(&ui.settings.labs);
         ui.drop = drop_transcribe::DropTranscribe::fixture_running();
+        ui.pane = Pane::TranscribeFile;
+    }),
+    ("transcribe-file", |ui| {
+        *ui = portal_fixture();
+        ui.settings.labs.drop_transcribe = true;
+        crate::labs::apply(&ui.settings.labs);
+        ui.pane = Pane::TranscribeFile;
     }),
     // Its own card while on: the button that opens the file dialog, for the
     // desktops that report no file drags.

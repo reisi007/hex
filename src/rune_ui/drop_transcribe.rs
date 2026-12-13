@@ -1,6 +1,6 @@
-//! Labs › Transcribe dropped audio: the window's drop target, the lab card's
-//! "Transcribe a file…" button, the queue that transcribes one file at a
-//! time on a worker thread, and the toast that says how each went.
+//! Labs › Transcribe dropped audio: the window's drop target, the lab card's and
+//! its sidebar pane's "Transcribe a file…" button, the queue that transcribes one
+//! file at a time on a worker thread, and the toast that says how each went.
 //!
 //! A file dropped anywhere on the window with an extension this build reads
 //! is queued; a drop Hex can't use says what it can read instead. A drag
@@ -18,8 +18,9 @@ use rune::{El, Tx, col, el, icon, row, text};
 use rune_kit::{Loader, ProgressCircle, Toast, ToastRegion};
 
 use super::Ui;
-use super::controls::Paint;
+use super::controls::{ButtonKind, METRICS, Paint, bare_page, button};
 use super::icons::WAVE;
+use super::list_detail::{self as ld};
 use super::lists::small_button;
 use crate::desktop::file_dialog::{Dialog, Filter, Pending, Target};
 use crate::desktop::i18n::{tr, tr_fill};
@@ -540,18 +541,7 @@ fn status(ui: &Ui, p: Paint) -> Option<El> {
 /// it, and Cancel. A cancelled file still waiting on its worker says
 /// "Cancelling…" and offers no Cancel of its own.
 fn running(p: Paint, job: &Job, queued: usize) -> El {
-    let mut description = match (job.cancelling, job.progress) {
-        (true, _) => tr("Cancelling…").to_owned(),
-        (false, Some(progress)) => tr_fill(
-            "Transcribing… {}%",
-            &format!("{:.0}", (progress * 100.0).round()),
-        ),
-        (false, None) => tr("Transcribing…").to_owned(),
-    };
-    if queued > 0 {
-        description.push_str(" · ");
-        description.push_str(&tr_fill("{} more queued", &queued.to_string()));
-    }
+    let description = progress_description(job, queued);
     let lead = match (job.cancelling, job.progress) {
         (false, Some(progress)) => ProgressCircle::new(progress)
             .label(tr("Transcribing"))
@@ -572,6 +562,24 @@ fn running(p: Paint, job: &Job, queued: usize) -> El {
             })
             .build(p.k)
     }
+}
+
+/// How the file running now is going, with how many wait behind it: the
+/// toast and the pane say it the same way.
+fn progress_description(job: &Job, queued: usize) -> String {
+    let mut description = match (job.cancelling, job.progress) {
+        (true, _) => tr("Cancelling…").to_owned(),
+        (false, Some(progress)) => tr_fill(
+            "Transcribing… {}%",
+            &format!("{:.0}", (progress * 100.0).round()),
+        ),
+        (false, None) => tr("Transcribing…").to_owned(),
+    };
+    if queued > 0 {
+        description.push_str(" · ");
+        description.push_str(&tr_fill("{} more queued", &queued.to_string()));
+    }
+    description
 }
 
 /// The last drop's outcome: a transcript saved, a file that failed, a drop
@@ -619,6 +627,84 @@ fn finished(p: Paint, notice: &Notice) -> El {
 /// Dismisses the toast.
 fn dismiss(ui: &mut Ui) {
     ui.drop.notice = None;
+}
+
+/// A file's muted wave mark, leading its row in the pane.
+fn wave_icon(p: Paint) -> El {
+    icon(&WAVE, METRICS.icon).color(p.muted()).a11y_hidden()
+}
+
+/// The sidebar pane while the lab is on: the file dialog's button in the
+/// header, and either what Hex reads or the file running now with those
+/// queued behind it (the toast says the same progress over any pane).
+pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
+    let actions = vec![button(
+        p,
+        "transcribe-file-choose",
+        tr("Transcribe a file…"),
+        ButtonKind::Primary,
+        |ui: &mut Ui, _: &mut Tx| choose(ui),
+    )];
+    if ui.drop.job.is_none() && ui.drop.queue.is_empty() {
+        let empty = ld::empty_state(
+            p,
+            "transcribe-file-empty",
+            &WAVE,
+            tr("Transcribe a file"),
+            Some(formats()),
+        );
+        return (actions, empty.h_full());
+    }
+    let mut page = bare_page("transcribe-file-page");
+    if let Some(job) = &ui.drop.job {
+        let name = text(name_of(&job.path))
+            .font(p.strong())
+            .color(p.text())
+            .truncate();
+        let line = text(progress_description(job, ui.drop.queue.len()))
+            .font(p.description())
+            .color(p.muted())
+            .truncate();
+        let details = col().gap(2.0).grow(1.0).shrink().child(name).child(line);
+        let trailing = if job.cancelling {
+            Loader::new().build(p.k)
+        } else {
+            small_button(
+                p,
+                "transcribe-file-cancel",
+                tr("Cancel"),
+                |ui: &mut Ui, _: &mut Tx| cancel(ui),
+            )
+        };
+        let running = row()
+            .key("transcribe-file-running")
+            .gap(8.0)
+            .center_y()
+            .min_h(METRICS.row_h_described)
+            .child(wave_icon(p))
+            .child(details)
+            .child(trailing);
+        page = page.child(running);
+    }
+    if !ui.drop.queue.is_empty() {
+        let mut waiting = col().key("transcribe-file-waiting").gap(2.0);
+        for (index, path) in ui.drop.queue.iter().enumerate() {
+            let label = text(name_of(path))
+                .font(p.row_title())
+                .color(p.muted())
+                .truncate();
+            let queued = row()
+                .key(format!("transcribe-file-queued-{index}"))
+                .gap(8.0)
+                .center_y()
+                .min_h(METRICS.row_h_compact)
+                .child(wave_icon(p))
+                .child(label);
+            waiting = waiting.child(queued);
+        }
+        page = page.child(waiting);
+    }
+    (actions, page)
 }
 
 /// Labs › Transcribe dropped audio's card while on: the file dialog's
