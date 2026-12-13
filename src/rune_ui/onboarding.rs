@@ -46,9 +46,17 @@ impl Tour {
 
     /// The tour when this run still needs it.
     pub(super) fn start(settings: &AppSettings, platform: &PlatformState) -> Option<Tour> {
-        let ready = super::picker::Picker::default().selected_ready(settings);
+        let picker = super::picker::Picker::default();
+        let ready = picker.selected_ready(settings);
         let status = platform.setup_status(ready);
         let completed = crate::desktop::onboarding::completion_recorded();
+        if skips_intro(&status) {
+            let _ = crate::desktop::onboarding::take_resume();
+            if !completed && let Err(error) = crate::desktop::onboarding::record_completion() {
+                tracing::warn!(%error, "could not record onboarding completion");
+            }
+            return None;
+        }
         let resume = crate::desktop::onboarding::take_resume();
         let saved = (!completed)
             .then(crate::desktop::onboarding::saved_step)
@@ -171,22 +179,35 @@ fn remember_step(ui: &Ui, before: Step) {
     }
 }
 
+/// Whether startup needs no tour at all: permissions are ready and the
+/// saved model is detected ready. Another ready local model instead of the
+/// saved one does not skip: the tour adopts it through the hosts'
+/// preparation pipeline (no download), which also commits it as the saved
+/// selection and starts the listener correctly on every host.
+fn skips_intro(status: &crate::desktop::onboarding::SetupStatus) -> bool {
+    status.microphone == PermissionState::Ready
+        && status.accessibility == PermissionState::Ready
+        && status.transcription_model
+}
+
 /// A catalog model already on this computer in the saved language: the most
 /// recently used ready one first, then the first ready one in catalog order,
 /// then the same search among models still needing their check. The saved
 /// selection is never substituted: when its file is here, its own
-/// preparation verifies it in place.
+/// preparation verifies it in place. This is onboarding's adoption policy;
+/// the listener's fallback for a saved import that cannot run is
+/// `custom_models::fallback`, a different question.
 pub(super) fn local_selection(
-    ui: &Ui,
+    settings: &AppSettings,
+    picker: &super::picker::Picker,
 ) -> Option<crate::transcription::models::TranscriptionSelection> {
     use crate::transcription::models::{ModelRuntime, TranscriptionSelection};
-    let saved = &ui.settings.transcription;
+    let saved = &settings.transcription;
     let saved_model = crate::transcription::models::definition(saved.model);
-    if ui.picker.installed(&saved_model, &saved.language) {
+    if picker.installed(&saved_model, &saved.language) {
         return None;
     }
-    let mut ids: Vec<crate::transcription::models::TranscriptionModelId> = ui
-        .settings
+    let mut ids: Vec<crate::transcription::models::TranscriptionModelId> = settings
         .transcription_recents
         .iter()
         .rev()
@@ -217,9 +238,9 @@ pub(super) fn local_selection(
         for candidate in &candidates {
             let definition = crate::transcription::models::definition(candidate.model);
             let present = if ready_only {
-                ui.picker.ready(&definition, &candidate.language)
+                picker.ready(&definition, &candidate.language)
             } else {
-                ui.picker.installed(&definition, &candidate.language)
+                picker.installed(&definition, &candidate.language)
             };
             if present {
                 return Some(candidate.clone());
@@ -238,7 +259,8 @@ fn apply(ui: &mut Ui, effect: Effect) {
             // does the saved (default) selection download.
             let picked = ui.found.choice.take();
             let selection = picked.unwrap_or_else(|| {
-                local_selection(ui).unwrap_or_else(|| ui.settings.transcription.clone())
+                local_selection(&ui.settings, &ui.picker)
+                    .unwrap_or_else(|| ui.settings.transcription.clone())
             });
             match crate::transcription::models::validate(&selection) {
                 Ok(_) => ui.send(Request::ChooseModel {
@@ -433,7 +455,7 @@ mod tests {
                 language: language.into(),
             };
             ui.picker.installed = Some(installed);
-            local_selection(&ui)
+            local_selection(&ui.settings, &ui.picker)
         };
         // Orukeet is on this computer and speaks German: startup prepares
         // it where it is instead of downloading the default Parakeet V3.
@@ -473,6 +495,26 @@ mod tests {
             local(Vec::new(), TranscriptionModelId::ParakeetV3, "de"),
             None
         );
+    }
+
+    /// The saved model detected ready with permissions ready skips the
+    /// intro at startup; with the saved model missing (another local model
+    /// may still be adopted by the tour, without a download) or with a
+    /// permission outstanding the tour still runs.
+    #[test]
+    fn a_detected_model_skips_the_intro_when_permissions_are_ready() {
+        use crate::desktop::onboarding::SetupStatus;
+        let status = |microphone, accessibility, transcription_model| SetupStatus {
+            microphone,
+            accessibility,
+            transcription_model,
+        };
+        let ready = PermissionState::Ready;
+        let needs = PermissionState::NeedsRequest;
+        assert!(skips_intro(&status(ready, ready, true)));
+        assert!(!skips_intro(&status(ready, ready, false)));
+        assert!(!skips_intro(&status(needs, ready, true)));
+        assert!(!skips_intro(&status(ready, needs, true)));
     }
 
     #[test]
