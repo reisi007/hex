@@ -3,7 +3,7 @@
 //! file at a time on a worker thread, and the toast that says how each went.
 //!
 //! A file dropped anywhere on the window with an extension this build reads
-//! is queued; a drop Hex can't use says what it can read instead. A drag
+//! is queued; a drop Hex can't read gets an error toast naming it. A drag
 //! over the window shows the hint. Wayland reports no file drags, so the
 //! card's button opens the native file dialog for the same queue. With the
 //! lab off the window has no drop target and none of this shows.
@@ -83,8 +83,8 @@ enum Event {
 /// The last toast: what the window says about a drop until it is dismissed.
 #[derive(Clone, Debug)]
 pub(super) enum Notice {
-    /// Files Hex can't read, so nothing was transcribed.
-    Rejected,
+    /// Files Hex can't read were dropped, by name.
+    Rejected { name: String },
     /// A transcript saved at this path.
     Saved(PathBuf),
     /// A file Hex could not transcribe, and why.
@@ -290,8 +290,8 @@ pub(super) fn on(ui: &Ui) -> bool {
 }
 
 /// The window root's file drop target: the whole window takes a file this
-/// build reads, says what Hex reads for one it can't, and shows the hint
-/// while a drag is over it. The lab off sets none of these.
+/// build reads, answers one it can't with an error toast, and shows the
+/// hint while a drag is over it. The lab off sets none of these.
 pub(super) fn drop_target(root: El) -> El {
     root.on_drop_files(|ui: &mut Ui, files, tx| dropped(ui, files, tx))
         .accepts_extensions(EXTENSIONS)
@@ -323,13 +323,19 @@ fn dropped(ui: &mut Ui, files: &[PathBuf], tx: &mut Tx) {
     tx.instant();
 }
 
-/// Files this build can't read landed on the window.
+/// Files this build can't read landed on the window: an error toast names
+/// them and says what Hex reads, in full.
 fn rejected(ui: &mut Ui, files: &[PathBuf], tx: &mut Tx) {
     ui.drop.drag = Drag::None;
     if files.is_empty() {
         return;
     }
-    ui.drop.notice = Some(Notice::Rejected);
+    let name = files
+        .iter()
+        .map(|file| name_of(file))
+        .collect::<Vec<_>>()
+        .join(", ");
+    ui.drop.notice = Some(Notice::Rejected { name });
     tx.instant();
 }
 
@@ -582,14 +588,22 @@ fn progress_description(job: &Job, queued: usize) -> String {
     description
 }
 
-/// The last drop's outcome: a transcript saved, a file that failed, a drop
-/// Hex can't read, or a file dialog that did not open.
+/// The last drop's outcome: files Hex can't read, a transcript saved, a
+/// file that failed, or a file dialog that did not open.
 fn finished(p: Paint, notice: &Notice) -> El {
     match notice {
-        Notice::Rejected => Toast::new(
+        Notice::Rejected { name } => Toast::new(
             "drop-transcribe-rejected",
-            tr_fill("Hex can transcribe {} files", formats()),
+            tr_fill("Could not transcribe {}", name),
         )
+        .description(tr_fill("Hex can transcribe {} files", formats()))
+        .lead(
+            icon(p.k.glyph.circle_x, METRICS.icon)
+                .color(p.danger())
+                .a11y_hidden(),
+        )
+        .role("alert")
+        .wrap_title(true)
         .on_close(dismiss)
         .build(p.k),
         Notice::Saved(path) => {
@@ -650,7 +664,7 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> (Vec<El>, El) {
             p,
             "transcribe-file-empty",
             &WAVE,
-            tr("Transcribe a file"),
+            tr("Drop to save a transcript"),
             Some(formats()),
         );
         return (actions, empty.h_full());
@@ -731,7 +745,7 @@ fn name_of(path: &Path) -> String {
 }
 
 /// The kinds of file this build reads, as a phrase for the hint, the
-/// refusal, and the Labs card's description.
+/// pane, and the Labs card's description.
 pub(super) fn formats() -> &'static str {
     tr(FORMATS)
 }
