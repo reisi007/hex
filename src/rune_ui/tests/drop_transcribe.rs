@@ -483,3 +483,62 @@ fn the_drop_surface_shows_nothing_at_rest() {
     assert!(rt.state.drop.waiting().is_empty());
     assert!(rt.state.drop.running().is_none());
 }
+
+/// The pane itself is a sidebar item only while its lab is on, like the
+/// drop target it replaces the need to drag for.
+#[test]
+fn the_transcribe_file_pane_is_in_the_sidebar_only_with_its_lab() {
+    let shown = |lab: bool| {
+        let (rt, _) = window(lab);
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("nav-transcribe-file"))
+    };
+    assert!(
+        !shown(false),
+        "off, the sidebar has no Transcribe a file pane"
+    );
+    assert!(shown(true), "on, it does");
+}
+
+/// The pane at rest: its title, the header button that opens the file
+/// dialog (presence only, never pressed here: it is a native dialog), and
+/// the kinds of file Hex reads.
+#[test]
+fn the_transcribe_file_pane_offers_a_file_choice_and_says_what_hex_reads() {
+    let (mut rt, _) = window(true);
+    rt.update(|ui, tx| ui.select_pane(Pane::TranscribeFile, tx));
+    settle(&mut rt);
+    let shown = texts(&rt);
+    assert!(
+        shown.iter().any(|text| text == "Transcribe a file"),
+        "{shown:?}"
+    );
+    assert!(rt.find("transcribe-file-choose").is_some());
+    assert!(rt.find("transcribe-file-empty").is_some());
+}
+
+/// The pane while files run: the one running and the one behind it, by
+/// name. The toast alone never names the queued file, so its name here is
+/// the pane's.
+#[test]
+fn the_transcribe_file_pane_lists_the_running_and_queued_files() {
+    let (mut rt, _) = window(true);
+    let at = landing(&rt);
+    rt.drop_files(
+        vec![
+            PathBuf::from("/recordings/first.mp3"),
+            PathBuf::from("/recordings/second.wav"),
+        ],
+        at,
+    );
+    settle(&mut rt);
+    rt.update(|ui, tx| ui.select_pane(Pane::TranscribeFile, tx));
+    settle(&mut rt);
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|text| text == "first.mp3"), "{shown:?}");
+    assert!(shown.iter().any(|text| text == "second.wav"), "{shown:?}");
+    assert!(rt.find("transcribe-file-running").is_some());
+    assert!(rt.find("transcribe-file-queued-0").is_some());
+    assert!(rt.find("transcribe-file-cancel").is_some());
+}
