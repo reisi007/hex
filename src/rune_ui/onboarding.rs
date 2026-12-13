@@ -171,15 +171,75 @@ fn remember_step(ui: &Ui, before: Step) {
     }
 }
 
+/// A catalog model already on this computer in the saved language: the most
+/// recently used ready one first, then the first ready one in catalog order,
+/// then the same search among models still needing their check. The saved
+/// selection is never substituted: when its file is here, its own
+/// preparation verifies it in place.
+pub(super) fn local_selection(
+    ui: &Ui,
+) -> Option<crate::transcription::models::TranscriptionSelection> {
+    use crate::transcription::models::{ModelRuntime, TranscriptionSelection};
+    let saved = &ui.settings.transcription;
+    let saved_model = crate::transcription::models::definition(saved.model);
+    if ui.picker.installed(&saved_model, &saved.language) {
+        return None;
+    }
+    let mut ids: Vec<crate::transcription::models::TranscriptionModelId> = ui
+        .settings
+        .transcription_recents
+        .iter()
+        .rev()
+        .map(|selection| selection.model)
+        .collect();
+    ids.extend(
+        crate::transcription::models::all_models()
+            .iter()
+            .map(|model| model.id),
+    );
+    let mut seen = std::collections::HashSet::new();
+    let candidates: Vec<TranscriptionSelection> = ids
+        .into_iter()
+        .filter(|id| *id != saved.model && !id.is_custom() && seen.insert(*id))
+        .map(|model| TranscriptionSelection {
+            model,
+            language: saved.language.clone(),
+        })
+        .filter(|candidate| {
+            let definition = crate::transcription::models::definition(candidate.model);
+            definition.available()
+                && matches!(definition.runtime, ModelRuntime::Gguf(_))
+                && definition.supports_language(&candidate.language)
+                && crate::transcription::models::validate(candidate).is_ok()
+        })
+        .collect();
+    for ready_only in [true, false] {
+        for candidate in &candidates {
+            let definition = crate::transcription::models::definition(candidate.model);
+            let present = if ready_only {
+                ui.picker.ready(&definition, &candidate.language)
+            } else {
+                ui.picker.installed(&definition, &candidate.language)
+            };
+            if present {
+                return Some(candidate.clone());
+            }
+        }
+    }
+    None
+}
+
 fn apply(ui: &mut Ui, effect: Effect) {
     match effect {
         Effect::DownloadModel => {
-            // The model onboarding's choice picked, else the recommended one.
-            let selection = ui
-                .found
-                .choice
-                .take()
-                .unwrap_or_else(|| ui.settings.transcription.clone());
+            // The model onboarding's choice picked, else a model already on
+            // this computer in the saved language, else the saved selection.
+            // A local model is prepared where it is; only with none present
+            // does the saved (default) selection download.
+            let picked = ui.found.choice.take();
+            let selection = picked.unwrap_or_else(|| {
+                local_selection(ui).unwrap_or_else(|| ui.settings.transcription.clone())
+            });
             match crate::transcription::models::validate(&selection) {
                 Ok(_) => ui.send(Request::ChooseModel {
                     model: selection.model,
@@ -360,6 +420,60 @@ pub(super) fn mac_fixture(ui: &mut Ui, state: MacStep) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
+
+    /// Startup's automatic download takes a model already on this computer
+    /// in the saved language instead of downloading the default selection.
+    #[test]
+    fn startup_download_prefers_a_local_model_in_the_saved_language() {
+        let local = |installed: Vec<TranscriptionModelId>, model, language: &str| {
+            let mut ui = crate::rune_ui::mac_fixture();
+            ui.settings.transcription = TranscriptionSelection {
+                model,
+                language: language.into(),
+            };
+            ui.picker.installed = Some(installed);
+            local_selection(&ui)
+        };
+        // Orukeet is on this computer and speaks German: startup prepares
+        // it where it is instead of downloading the default Parakeet V3.
+        assert_eq!(
+            local(
+                vec![TranscriptionModelId::Orukeet],
+                TranscriptionModelId::ParakeetV3,
+                "de"
+            ),
+            Some(TranscriptionSelection {
+                model: TranscriptionModelId::Orukeet,
+                language: "de".into(),
+            })
+        );
+        // A local model in another language only does not replace a German
+        // default.
+        assert_eq!(
+            local(
+                vec![TranscriptionModelId::ParakeetUnifiedEnglish],
+                TranscriptionModelId::ParakeetV3,
+                "de"
+            ),
+            None
+        );
+        // The saved model itself is here: no substitution, its own
+        // preparation verifies it in place.
+        assert_eq!(
+            local(
+                vec![TranscriptionModelId::ParakeetV3],
+                TranscriptionModelId::ParakeetV3,
+                "de"
+            ),
+            None
+        );
+        // Nothing local: the default downloads as before.
+        assert_eq!(
+            local(Vec::new(), TranscriptionModelId::ParakeetV3, "de"),
+            None
+        );
+    }
 
     #[test]
     fn mac_stale_fixture_marks_accessibility_stale_and_dispatches_reset() {
