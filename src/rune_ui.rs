@@ -1455,6 +1455,12 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     let dark = crate::labs::window_dark(&ui.settings.labs, cx.system_dark());
     let p = controls::settings_paint(Paint::window(dark, cx.env().scale), ui)
         .landing(find_popover::landing(ui));
+    // The kit's own tooltips (opencode/ui timing: 600 ms) instead of the OS
+    // ones: on macOS AppKit otherwise owns the hover delay, which feels
+    // several times longer.
+    cx.help_look(
+        rune_kit::TooltipStyle::from_kit(p.k, rune_kit::TooltipAppearance::Standard).help_look(),
+    );
     // The native title bar takes the window's background and light/dark mode,
     // so its text and buttons stay readable while Labs › Appearance forces a
     // theme. winit repaints the frame from the OS theme on every settings
