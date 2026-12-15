@@ -399,7 +399,10 @@ impl ModesPane {
         let Applications::Loaded(applications) = &self.applications else {
             return None;
         };
-        let application = applications.iter().find(|a| a.name == name)?;
+        let application = applications.iter().find(|a| {
+            crate::dictation::context::strip_bundle_extension(&a.name)
+                .eq_ignore_ascii_case(crate::dictation::context::strip_bundle_extension(name))
+        })?;
         self.icon(&application.path)
     }
 
