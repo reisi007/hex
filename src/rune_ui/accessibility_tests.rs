@@ -166,10 +166,10 @@ fn the_footer_refresh_button_is_named() {
 fn the_local_build_footer_keeps_its_commit_in_the_description() {
     let rt = runtime("mac-local-build");
     let version = node(&rt, "version");
-    assert_eq!(name(&version), "v3.4.0 · Local build · 2:32 PM");
+    assert_eq!(name(&version), "v3.4.0 · Local build");
     assert_eq!(
         version["description"],
-        "Local build · updates off\nDec 15, 2026 · 2:32 PM\nfc837db2a56858eeef61411c97737d2435e60a88"
+        "Local build · updates off\n2026-12-15 · 2:32 PM\nfc837db2a56858eeef61411c97737d2435e60a88"
     );
     assert!(rt.find("update-status").is_none());
     assert!(rt.find("update-check").is_none());
