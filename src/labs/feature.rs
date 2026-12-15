@@ -231,7 +231,7 @@ define_features! {
     HoldThroughKeys => labs(hold_through_keys), "hold-through-keys", Shortcuts, Everyone, MACOS_WINDOWS, 20261116;
     ModesEditor => labs(modes_editor), "modes-editor", Output, Everyone, EVERY, 20261118;
     SkipShortRewrites => labs(skip_short_rewrites), "skip-short-rewrites", Output, Everyone, EVERY, 20261201;
-    DropTranscribe => labs(drop_transcribe), "drop-transcribe", Models, Everyone, EVERY, 20261113;
+    DropTranscribe => labs(drop_transcribe), "drop-transcribe", Play, Everyone, EVERY, 20261113;
     KeepCancelledWords => labs(keep_cancelled_words), "keep-cancelled-words", History, Everyone, MACOS, 20261209;
     VocabularyFiles => labs(vocabulary_files), "vocabulary-files", Dictation, Everyone, EVERY, 20261120;
     VocabularyMenu => labs(vocabulary_menu), "vocabulary-menu", Dictation, Everyone, MACOS, 20261123;
@@ -280,7 +280,7 @@ define_features! {
     SpeakerDiarization => labs(speaker_diarization), "speaker-diarization", Meetings, Everyone, EVERY, 20261210;
     CompositorShortcuts => labs(compositor_shortcuts), "compositor-shortcuts", Shortcuts, Everyone, LINUX, 20261210;
     OnlyMyLanguages => labs(only_my_languages), "only-my-languages", Models, Everyone, EVERY, 20261210, extra: ["labs.auto_languages"];
-    AppBlacklist => labs(app_blacklist), "app-blacklist", Shortcuts, Everyone, EVERY, 20261211, extra: ["labs.app_blacklist_apps"];
+    AppBlacklist => labs(app_blacklist), "app-blacklist", Play, Everyone, EVERY, 20261211, extra: ["labs.app_blacklist_apps"];
 }
 
 impl Feature {

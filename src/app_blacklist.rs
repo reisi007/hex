@@ -102,7 +102,7 @@ pub fn start_held_back(recording: bool) -> bool {
 /// whose decisions read it directly as the taps do. Nextest runs each test
 /// in its own process; a threaded test must still put the cache back before
 /// it asserts. (Linux's gate takes the read as a parameter instead.)
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 pub(crate) fn set_blacklisted_for_test(blacklisted: bool) {
     BLACKLISTED.store(blacklisted, Ordering::Release);
 }

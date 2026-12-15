@@ -823,8 +823,8 @@
     },
     {
       "added": "2026-11-13",
-      "group": "models",
-      "groupTitle": "Models",
+      "group": "play",
+      "groupTitle": "Play",
       "id": "drop-transcribe",
       "oses": [
         "macos",
@@ -1292,8 +1292,8 @@
     },
     {
       "added": "2026-12-11",
-      "group": "shortcuts",
-      "groupTitle": "Shortcuts",
+      "group": "play",
+      "groupTitle": "Play",
       "id": "app-blacklist",
       "oses": [
         "macos",
