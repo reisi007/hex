@@ -487,7 +487,8 @@ fn footer(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
                 .role("group")
                 .label(&words)
                 .help(detail)
-                .help_above();
+                .help_above()
+                .help_delay(0.25);
             let version = match built_at {
                 Some(built_at) => version.help_row(built_at.date_time()),
                 None => version,
