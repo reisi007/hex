@@ -4,7 +4,7 @@
 use rune::spacer;
 
 use super::*;
-use crate::desktop::i18n::{clock_time, tr_named};
+use crate::desktop::i18n::clock_time;
 
 static SETTINGS_ICON: Icon = Icon {
     name: "hex-settings",
@@ -372,10 +372,6 @@ fn footer(ui: &Ui, p: Paint) -> El {
             built_at,
         } => {
             let words = tr_fill("{} · Local build", &version_badge(version));
-            let words = match built_at {
-                Some(built_at) => format!("{words} · {}", built_at.clock()),
-                None => words,
-            };
             let detail = tr("Local build · updates off");
             let version = line("version", &words, c.text_muted)
                 .role("group")
@@ -663,19 +659,15 @@ impl LocalBuildTime {
         clock_time(self.hour, self.minute)
     }
 
-    /// `Dec 15, 2026 · 2:32 PM`, for the footer's help text.
+    /// `2026-12-15 · 2:32 PM`: the full date (year-month-day) and the clock,
+    /// for the version's help text, so a local build's age is unambiguous at
+    /// any width and in any locale's clock convention.
     fn date_time(self) -> String {
-        let months = tr("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec");
-        let month = months
-            .split_whitespace()
-            .nth((self.month.saturating_sub(1)) as usize)
-            .unwrap_or("");
-        let day = self.day.to_string();
-        let year = self.year.to_string();
-        let fields = [("month", month), ("day", &day), ("year", &year)];
         format!(
-            "{} · {}",
-            tr_named("{month} {day}, {year}", &fields),
+            "{:04}-{:02}-{:02} · {}",
+            self.year,
+            self.month,
+            self.day,
             self.clock()
         )
     }
