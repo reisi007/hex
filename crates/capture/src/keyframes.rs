@@ -726,10 +726,17 @@ pub fn select_keyframes(
             let Some((cue, score, strong)) = spoken_cue(&word.text) else {
                 continue;
             };
+            // The cue lands where the transition settles, so a long, multi-frame scroll that
+            // starts on time but settles far later would caption a view that no longer shows
+            // what was meant. A one-step change always counts: when sampling is coarse, its
+            // end is a whole sampling interval after its start however quick it really was.
             let snapped = transitions
                 .iter()
-                .filter(|(_, (start, _), _)| {
-                    start.saturating_add(300) >= word.t0 && *start <= word.t0 + 1_200
+                .filter(|&&(frame, (start, end), _)| {
+                    let one_step = frames[frame - 1].t_ms == start;
+                    start.saturating_add(300) >= word.t0
+                        && start <= word.t0 + 1_200
+                        && (one_step || end <= word.t0.saturating_add(2_000))
                 })
                 .min_by_key(|(_, (start, _), _)| start.abs_diff(word.t0));
             let (frame, score, event) = match snapped {
@@ -866,6 +873,20 @@ pub fn select_keyframes(
         }
     }
     selected.sort_by_key(|candidate| frames[candidate.frame].t_ms);
+    // Output that grows a line at a time never registers as a transition, yet it can end far from
+    // every chosen frame. With a slot to spare, keep the view where the screen last settled.
+    if selected.len() < max_keyframes.min(BASE_KEYFRAMES.max(navigation_end))
+        && let Some(settled) = deltas.iter().rposition(|&d| d > 0.0).map(|i| i + 1)
+        && selected
+            .last()
+            .is_some_and(|last| frames[last.frame].t_ms < frames[settled].t_ms)
+    {
+        let t = frames[settled].t_ms;
+        let result = scene_candidate(settled, (t, t), 0.0);
+        if admissible(&result, &selected) {
+            selected.push(result);
+        }
+    }
     let anchors: Vec<u64> = selected
         .iter()
         .map(|c| c.span.0.min(frames[c.frame].t_ms))
@@ -1075,6 +1096,48 @@ mod tests {
             role: None,
             button: None,
         }
+    }
+
+    #[test]
+    fn output_that_grows_a_line_at_a_time_keeps_its_final_view() {
+        // A terminal prints a line every 440 ms after Run, each too small to count as a change.
+        let frames: Vec<_> = (0_u64..=36)
+            .map(|i| frame(i * 220, 40 + (i.saturating_sub(5) / 2).min(12) as u8 * 4))
+            .collect();
+        let transcript = TranscriptData {
+            words: words(&[
+                (900, "Running"),
+                (1_100, "it."),
+                (6_500, "The"),
+                (6_700, "build"),
+                (6_900, "failed."),
+            ]),
+            ..Default::default()
+        };
+        let select =
+            |budget| select_keyframes(&frames, &[], &mut [], &[click(880)], &transcript, budget);
+        let captions: Vec<_> = select(BASE_KEYFRAMES)
+            .iter()
+            .map(|(k, f)| (f.rgba[0], k.said.clone()))
+            .collect();
+        assert_eq!(
+            captions,
+            [
+                (40, Some("Running it.".to_string())),
+                (88, Some("The build failed.".to_string())),
+            ]
+        );
+        assert_eq!(select(1).len(), 1);
+        let still: Vec<_> = (0_u64..=36).map(|i| frame(i * 220, 40)).collect();
+        let selected = select_keyframes(
+            &still,
+            &[],
+            &mut [],
+            &[click(880)],
+            &transcript,
+            BASE_KEYFRAMES,
+        );
+        assert_eq!(selected.len(), 1);
     }
 
     #[test]
@@ -1511,6 +1574,86 @@ mod tests {
         assert_eq!(selected[1].0.reason, KeyframeReason::Speech);
         assert_eq!(selected[0].0.said.as_deref(), Some("Here's the list."));
         assert_eq!(selected[1].0.said.as_deref(), Some("Watch it now."));
+    }
+
+    #[test]
+    fn a_spoken_cue_still_finds_a_change_when_sampling_is_coarse() {
+        // A long capture thins to one frame every 3.52 s, so a quick change right after "now"
+        // only settles 3.5 s after it starts. It is still one step, so the cue snaps to it.
+        let frames: Vec<_> = (0..=6)
+            .map(|i| frame(i * 3_520, if i < 2 { 40 } else { 220 }))
+            .collect();
+        let transcript = TranscriptData {
+            words: words(&[
+                (200, "Here's"),
+                (400, "the"),
+                (600, "list."),
+                (2_800, "Watch"),
+                (3_000, "it"),
+                (3_200, "now."),
+            ]),
+            ..Default::default()
+        };
+        let selected = select_keyframes(
+            &frames,
+            &[],
+            &mut [],
+            &[click(500)],
+            &transcript,
+            MAX_KEYFRAMES,
+        );
+        assert_eq!(
+            selected.len(),
+            2,
+            "{:?}",
+            selected.iter().map(|k| &k.0).collect::<Vec<_>>()
+        );
+        assert_eq!(selected[1].0.t, 7_040);
+        assert_eq!(selected[1].0.reason, KeyframeReason::Speech);
+        assert!(selected[1].0.event.ends_with("as the screen changed"));
+        assert_eq!(selected[1].0.said.as_deref(), Some("Watch it now."));
+    }
+
+    #[test]
+    fn a_spoken_cue_does_not_follow_a_long_scroll_away_from_what_it_meant() {
+        // "Look" is said over the first view; a 3.5 s scroll starts just after and settles
+        // on a different view, which belongs to the next sentence instead.
+        let frames: Vec<_> = (0..=33)
+            .map(|i| {
+                let gray = match i {
+                    0..=9 => 40,
+                    10..=24 if i % 2 == 0 => 200,
+                    10..=24 => 90,
+                    _ => 150,
+                };
+                frame(i * 220, gray)
+            })
+            .collect();
+        let transcript = TranscriptData {
+            words: words(&[
+                (1_100, "Look"),
+                (1_300, "at"),
+                (1_500, "the"),
+                (1_700, "failed"),
+                (1_900, "build."),
+                (5_900, "The"),
+                (6_100, "rest"),
+                (6_300, "passed."),
+            ]),
+            ..Default::default()
+        };
+        let selected = select_keyframes(&frames, &[], &mut [], &[], &transcript, BASE_KEYFRAMES);
+        let captions: Vec<_> = selected
+            .iter()
+            .map(|(k, f)| (f.rgba[0], k.said.as_deref()))
+            .collect();
+        assert_eq!(
+            captions,
+            [
+                (40, Some("Look at the failed build.")),
+                (150, Some("The rest passed.")),
+            ]
+        );
     }
 
     #[test]
