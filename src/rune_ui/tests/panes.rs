@@ -1628,6 +1628,7 @@ fn release_notes_link_shows_only_for_a_published_build() {
             BuildKind::Local {
                 version: "3.4.0",
                 commit: None,
+                built_at: None,
             },
             "local",
         ),
