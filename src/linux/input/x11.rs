@@ -157,6 +157,7 @@ impl Backend {
             escape_grabbed: Vec::new(),
             cancel: None,
             cancel_grabbed: Vec::new(),
+            dictation_grabbed: true,
         };
         let requested = [
             Some((Shortcut::Dictation, binding)),
@@ -228,6 +229,13 @@ impl Backend {
         // warn once per episode.
         let mut escape_taken = false;
         let mut cancel_taken = false;
+        // Labs › Dictation blacklist: dictation grabs off while a listed
+        // app is in front (state on `grabs` itself, like Escape's lists); a
+        // failed release/regrab retries no sooner than this backoff.
+        const GRAB_RETRY: Duration = Duration::from_millis(250);
+        let mut release_warned = false;
+        let mut regrab_warned = false;
+        let mut grab_retry_at = Instant::now();
         while !self.stopping() {
             let mut inputs = keys.expire(Instant::now());
             if let Some(event) = connection.poll_for_event()? {
@@ -355,6 +363,52 @@ impl Backend {
                     grabs.release_cancel()?;
                 }
             }
+            // Labs › Dictation blacklist: while a listed app is in front
+            // and nothing records, the dictation grabs come off so the key
+            // reaches the app itself — a passive grab has no pass-through —
+            // and go back on when it clears. A dictation key already down
+            // keeps its grab until it comes up. An unknown foreground app
+            // reads as not blacklisted, so the grabs stay.
+            let key_down = Shortcut::ALL
+                .iter()
+                .any(|shortcut| shortcut.flavour().is_some() && keys.held[shortcut.index()]);
+            let held_back =
+                crate::app_blacklist::start_held_back(dispatcher.state.recording()) && !key_down;
+            let now = Instant::now();
+            if held_back && grabs.dictation_grabbed && now >= grab_retry_at {
+                match grabs.release_dictation() {
+                    Ok(()) => {
+                        // No press reaches the state machine while the
+                        // grabs are off: drop any pending double tap.
+                        dispatcher.disarm_pending();
+                        release_warned = false;
+                    }
+                    Err(error) => {
+                        grab_retry_at = now + GRAB_RETRY;
+                        if !release_warned {
+                            release_warned = true;
+                            tracing::warn!(
+                                error = format!("{error:#}"),
+                                "could not release the dictation grabs for a blacklisted app"
+                            );
+                        }
+                    }
+                }
+            } else if !held_back && !grabs.dictation_grabbed && now >= grab_retry_at {
+                match grabs.grab_dictation() {
+                    Ok(()) => regrab_warned = false,
+                    Err(error) => {
+                        grab_retry_at = now + GRAB_RETRY;
+                        if !regrab_warned {
+                            regrab_warned = true;
+                            tracing::warn!(
+                                error = format!("{error:#}"),
+                                "could not retake the dictation grabs; their keys stay with their apps until they can"
+                            );
+                        }
+                    }
+                }
+            }
             if !dispatcher.flush()? {
                 return Ok(());
             }
@@ -479,6 +533,9 @@ pub(super) struct X11Grabs<'a> {
     pub(super) escape_grabbed: Vec<ModMask>,
     pub(super) cancel: Option<X11CancelKey>,
     pub(super) cancel_grabbed: Vec<ModMask>,
+    /// Whether the dictation-kind grabs are currently taken; Labs ›
+    /// Dictation blacklist releases them while a listed app is in front.
+    pub(super) dictation_grabbed: bool,
 }
 
 impl X11Grabs<'_> {

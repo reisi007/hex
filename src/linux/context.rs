@@ -6,7 +6,7 @@
 //! the global settings. AT-SPI then finds that window's page address.
 
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 use wayland_client::backend::ObjectId;
@@ -79,18 +79,10 @@ impl PendingContext {
 /// Pin the window at stop; its bounded accessibility read overlaps inference
 /// and never looks up a later foreground window from the output queue.
 pub(crate) fn begin_capture(read_page: bool) -> PendingContext {
-    let window = if crate::linux::session::LinuxSession::detect().is_wayland() {
-        wayland_focused_window()
-    } else {
-        x11_focused_window()
-    };
-    let Some(window) = window else {
+    let Some(window) = focused_window(true) else {
         return PendingContext::default();
     };
-    let desktop_name = window
-        .app_id
-        .as_deref()
-        .and_then(crate::application_catalog::desktop_application_name);
+    let (desktop_name, application) = application_of(&window);
     let needs_process = desktop_name.is_none() && window.pid.is_none();
     let accessible = (read_page || needs_process)
         .then(|| {
@@ -108,9 +100,6 @@ pub(crate) fn begin_capture(read_page: bool) -> PendingContext {
                 .map(|_| receiver)
         })
         .flatten();
-    let application = desktop_name
-        .or_else(|| window.pid.and_then(process_name))
-        .or_else(|| window.app_id.as_deref().map(str::to_lowercase));
     PendingContext {
         snapshot: ContextSnapshot {
             application,
@@ -123,21 +112,97 @@ pub(crate) fn begin_capture(read_page: bool) -> PendingContext {
     }
 }
 
-fn x11_focused_window() -> Option<FocusedWindow> {
+/// The focused window by session, with its title only when `read_title`
+/// says a caller needs it: the blacklist watcher's poll path passes false,
+/// so X11 never reads `_NET_WM_NAME` and Wayland title events are not
+/// stored (they still arrive; nothing here logs them).
+fn focused_window(read_title: bool) -> Option<FocusedWindow> {
+    if crate::linux::session::LinuxSession::detect().is_wayland() {
+        wayland_focused_window(read_title)
+    } else {
+        x11_focused_window(read_title)
+    }
+}
+
+/// The window's application as modes derive it: the `.desktop` entry's
+/// executable from its app ID, else the X11 process name, else the
+/// lowercased app ID. The first element is the desktop name alone, which
+/// [`begin_capture`] also needs for its AT-SPI fallback decision; the poll
+/// path ([`focused_application`]) never makes that fallback read.
+fn application_of(window: &FocusedWindow) -> (Option<String>, Option<String>) {
+    let desktop_name = window
+        .app_id
+        .as_deref()
+        .and_then(crate::application_catalog::desktop_application_name);
+    let application = desktop_name
+        .clone()
+        .or_else(|| window.pid.and_then(process_name))
+        .or_else(|| window.app_id.as_deref().map(str::to_lowercase));
+    (desktop_name, application)
+}
+
+/// The last `(pid, app_id)` → application resolution `focused_application`
+/// derived, so its 250 ms poll does not re-read `.desktop` entries or
+/// `/proc` for the app already in front. Keyed by identity only: a pid
+/// reused by a different executable while it stays in front would stale-read
+/// until the foreground identity changes.
+type ForegroundKey = (Option<u32>, Option<String>);
+
+static LAST_APPLICATION: Mutex<Option<(ForegroundKey, String)>> = Mutex::new(None);
+
+/// The focused window's application, for Labs › Dictation blacklist's
+/// watcher: [`application_of`]'s derivation, minus everything a poll must
+/// not do — no title read, no AT-SPI/page read (unlike [`begin_capture`],
+/// whose process fallback may walk AT-SPI). The name resolution itself is
+/// cached per foreground identity. `None` when Hex owns the focused window,
+/// when the desktop reports none (GNOME and KDE on Wayland offer no
+/// foreign-toplevel list), and so an unknown app reads as no app. A fresh
+/// display connection per poll remains the residual cost.
+pub(crate) fn focused_application() -> Option<String> {
+    let window = focused_window(false)?;
+    // Hex itself is never another app: its X11 windows carry its pid, its
+    // Wayland windows its app ID.
+    if window.pid == Some(std::process::id())
+        || window.app_id.as_deref() == Some(crate::linux::portal::APP_ID)
+    {
+        return None;
+    }
+    let key = (window.pid, window.app_id.clone());
+    if let Some((_, application)) = LAST_APPLICATION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .filter(|(cached_key, _)| cached_key == &key)
+    {
+        return Some(application.clone());
+    }
+    let (_, application) = application_of(&window);
+    if let Some(application) = &application {
+        *LAST_APPLICATION
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((key, application.clone()));
+    }
+    application
+}
+
+fn x11_focused_window(read_title: bool) -> Option<FocusedWindow> {
     let (connection, screen) = x11rb::connect(None).ok()?;
     let root = connection.setup().roots.get(screen)?.root;
     let active = intern(&connection, b"_NET_ACTIVE_WINDOW")?;
     let pid = intern(&connection, b"_NET_WM_PID")?;
-    let name = intern(&connection, b"_NET_WM_NAME")?;
-    let utf8 = intern(&connection, b"UTF8_STRING")?;
     let window = property(&connection, root, active, AtomEnum::WINDOW.into())?;
     if window == 0 {
         return None;
     }
+    let title = read_title.then(|| {
+        let name = intern(&connection, b"_NET_WM_NAME")?;
+        let utf8 = intern(&connection, b"UTF8_STRING")?;
+        text_property(&connection, window, name, utf8)
+    });
     Some(FocusedWindow {
         pid: property(&connection, window, pid, AtomEnum::CARDINAL.into()),
         app_id: None,
-        title: text_property(&connection, window, name, utf8),
+        title: title.flatten(),
     })
 }
 
@@ -184,7 +249,11 @@ struct Toplevel {
 }
 
 #[derive(Default)]
-struct Toplevels(HashMap<ObjectId, Toplevel>);
+struct Toplevels {
+    toplevels: HashMap<ObjectId, Toplevel>,
+    /// Whether title events are stored; the blacklist poll passes false.
+    read_titles: bool,
+}
 
 impl Dispatch<WlRegistry, GlobalListContents> for Toplevels {
     fn event(
@@ -223,13 +292,15 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Toplevels {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let toplevel = toplevels.0.entry(handle.id()).or_default();
+        let toplevel = toplevels.toplevels.entry(handle.id()).or_default();
         match event {
             zwlr_foreign_toplevel_handle_v1::Event::AppId { app_id } => {
                 toplevel.app_id = Some(app_id);
             }
             zwlr_foreign_toplevel_handle_v1::Event::Title { title } => {
-                toplevel.title = Some(title);
+                if toplevels.read_titles {
+                    toplevel.title = Some(title);
+                }
             }
             zwlr_foreign_toplevel_handle_v1::Event::State { state } => {
                 toplevel.activated = state
@@ -240,7 +311,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Toplevels {
                     .any(|state| state == zwlr_foreign_toplevel_handle_v1::State::Activated as u32);
             }
             zwlr_foreign_toplevel_handle_v1::Event::Closed => {
-                toplevels.0.remove(&handle.id());
+                toplevels.toplevels.remove(&handle.id());
                 handle.destroy();
             }
             _ => {}
@@ -250,18 +321,21 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Toplevels {
 
 /// The activated toplevel from `zwlr_foreign_toplevel_manager_v1`, or
 /// `None` when the compositor doesn't offer it.
-fn wayland_focused_window() -> Option<FocusedWindow> {
+fn wayland_focused_window(read_title: bool) -> Option<FocusedWindow> {
     let connection = Connection::connect_to_env().ok()?;
     let (globals, mut queue) = registry_queue_init::<Toplevels>(&connection).ok()?;
     let manager: ZwlrForeignToplevelManagerV1 = globals.bind(&queue.handle(), 1..=3, ()).ok()?;
-    let mut toplevels = Toplevels::default();
+    let mut toplevels = Toplevels {
+        read_titles: read_title,
+        ..Toplevels::default()
+    };
     // The first roundtrip announces each toplevel, the second delivers
     // their app IDs, titles, and states.
     queue.roundtrip(&mut toplevels).ok()?;
     queue.roundtrip(&mut toplevels).ok()?;
     manager.stop();
     let focused = toplevels
-        .0
+        .toplevels
         .into_values()
         .find(|toplevel| toplevel.activated)?;
     Some(FocusedWindow {

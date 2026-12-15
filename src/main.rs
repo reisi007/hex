@@ -22,6 +22,8 @@ mod accessibility {
 /// agents' folders and hex on PATH (`capture.agents`).
 #[cfg(hex_capture)]
 mod agent_install;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod app_blacklist;
 mod app_paths;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 mod app_settings;

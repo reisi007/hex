@@ -31,6 +31,28 @@ fn old_yolo_durations_leave_the_switch_and_apps_alone() {
     }
 }
 
+#[test]
+fn dictation_blacklist_switch_and_apps_round_trip() {
+    for enabled in [false, true] {
+        for apps in [vec![], vec!["Messages", "Slack"]] {
+            let (settings, repaired) = decode_value(&mut json!({"labs": {
+                "app_blacklist": enabled, "app_blacklist_apps": apps
+            }}));
+            assert!(!repaired);
+            assert_eq!(settings.labs.app_blacklist, enabled);
+            assert_eq!(settings.labs.app_blacklist_apps, apps);
+            let saved = serde_json::to_value(&settings.labs).unwrap();
+            assert_eq!(saved["app_blacklist"], json!(enabled));
+            assert_eq!(saved["app_blacklist_apps"], json!(apps));
+        }
+    }
+    // A saved file without the lab keeps it off, with no apps listed.
+    let (settings, repaired) = decode_value(&mut json!({"labs": {}}));
+    assert!(!repaired);
+    assert!(!settings.labs.app_blacklist);
+    assert!(settings.labs.app_blacklist_apps.is_empty());
+}
+
 struct SettingsFile {
     path: PathBuf,
 }

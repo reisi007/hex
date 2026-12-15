@@ -329,11 +329,15 @@ fn wake_worker(command: macos::WorkerCommand) {
 }
 
 /// A raw HID Caps Lock key-down from the tracker. It only arms a press; the
-/// AlphaShift edge confirms it. Suspended shortcuts mean no dictation, so the
-/// key is only Caps Lock.
+/// AlphaShift edge confirms it. Suspended shortcuts — or a blacklisted
+/// frontmost app with nothing recording — mean no dictation start, so the
+/// key is only Caps Lock; a recording under way still takes its finish press.
 #[cfg(target_os = "macos")]
 pub(crate) fn physical_press(at: CaptureInstant) {
-    if !ENABLED.load(Ordering::Acquire) || crate::app_settings::shortcuts_suspended() {
+    if !ENABLED.load(Ordering::Acquire)
+        || crate::app_settings::shortcuts_suspended()
+        || crate::app_blacklist::start_held_back(crate::app_blacklist::dictation_recording())
+    {
         return;
     }
     let matched = HID_GATE
@@ -347,12 +351,17 @@ pub(crate) fn physical_press(at: CaptureInstant) {
 
 /// An AlphaShift change observed by the event tap, with the event's own
 /// timestamp. The press is forwarded to the listener before the worker is
-/// asked to touch IOKit. Suspended shortcuts mean no dictation: the edge
-/// neither presses nor resets the lock, so a pause never forces Caps Lock off
-/// or treats the key as a dictation key.
+/// asked to touch IOKit. Suspended shortcuts — or a blacklisted frontmost
+/// app with nothing recording — mean no dictation start: the edge neither
+/// presses nor resets the lock, so a pause never forces Caps Lock off or
+/// treats the key as a dictation key. While a capture records the edge
+/// passes, so its Caps Lock finish press reaches the listener.
 #[cfg(target_os = "macos")]
 pub(crate) fn alpha_shift(shift: bool, at: CaptureInstant) {
-    if !ENABLED.load(Ordering::Acquire) || crate::app_settings::shortcuts_suspended() {
+    if !ENABLED.load(Ordering::Acquire)
+        || crate::app_settings::shortcuts_suspended()
+        || crate::app_blacklist::start_held_back(crate::app_blacklist::dictation_recording())
+    {
         return;
     }
     // Hex's own lock reset produces an off edge; it must never become a

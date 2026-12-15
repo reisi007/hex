@@ -4666,6 +4666,8 @@ fn goldens() {
             "mac-labs-yolo-mode",
             "mac-labs-translate",
             "mac-translate-result",
+            "mac-labs-app-blacklist",
+            "mac-labs-app-blacklist-picker",
             // Labs › Cancel in any mode: Hold's cancel row (issue 3399).
             "hold-cancel",
             "output",

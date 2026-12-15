@@ -12,11 +12,13 @@ pub enum Group {
     Annotate,
     Shortcuts,
     Models,
+    /// Pausing other apps and transcribing files that are not dictations.
+    Play,
 }
 
 impl Group {
     /// In the order Labs lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Dictation,
         Self::Output,
         Self::History,
@@ -24,6 +26,7 @@ impl Group {
         Self::Annotate,
         Self::Shortcuts,
         Self::Models,
+        Self::Play,
     ];
 
     /// Its stable id: `hex://labs?category=<id>` and `labs.groups` in
@@ -37,6 +40,7 @@ impl Group {
             Self::Annotate => "annotate",
             Self::Shortcuts => "shortcuts",
             Self::Models => "models",
+            Self::Play => "play",
         }
     }
 
@@ -50,6 +54,7 @@ impl Group {
             Self::Annotate => "Annotate",
             Self::Shortcuts => "Shortcuts",
             Self::Models => "Models",
+            Self::Play => "Play",
         }
     }
 
