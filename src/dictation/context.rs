@@ -818,7 +818,7 @@ fn parse_tab_output(output: &str) -> Option<(Url, Option<String>)> {
     Some((url, (!title.is_empty()).then(|| title.to_string())))
 }
 
-fn application_names_equal(left: &str, right: &str) -> bool {
+pub(crate) fn application_names_equal(left: &str, right: &str) -> bool {
     strip_bundle_extension(left).eq_ignore_ascii_case(strip_bundle_extension(right))
 }
 

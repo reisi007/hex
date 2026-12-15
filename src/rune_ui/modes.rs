@@ -1,8 +1,5 @@
-//! The Modes pane: the Global mode and custom modes chosen by the frontmost
-//! application, each with corrections, optional OpenCode rewriting, and
-//! transformations, built in or from the user's config. Text fields are drafts saved when
-//! typing pauses; every other edit saves at once and asks the service to
-//! reload.
+//! The Modes pane: the Global mode and custom modes chosen by the frontmost application, each with corrections, optional OpenCode rewriting, and transformations, built in or from the user's config.
+//! Text fields are drafts saved when typing pauses; every other edit saves at once and asks the service to reload.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -399,10 +396,10 @@ impl ModesPane {
         let Applications::Loaded(applications) = &self.applications else {
             return None;
         };
-        let application = applications.iter().find(|a| {
-            crate::dictation::context::strip_bundle_extension(&a.name)
-                .eq_ignore_ascii_case(crate::dictation::context::strip_bundle_extension(name))
-        })?;
+        use crate::dictation::context::application_names_equal;
+        let application = applications
+            .iter()
+            .find(|a| application_names_equal(&a.name, name))?;
         self.icon(&application.path)
     }
 
@@ -626,9 +623,7 @@ fn move_application_highlight(ui: &mut Ui, event: &rune::KeyEvent) -> bool {
         .key(&event.key, &query, count)
 }
 
-/// Opens the native file dialog for an application the catalog does not
-/// list: a macOS bundle, a Windows executable, or a Linux `.desktop` entry
-/// or executable.
+/// Opens the native file dialog for an application the catalog does not list: a macOS bundle, a Windows executable, or a Linux `.desktop` entry or executable.
 fn choose_application(ui: &mut Ui) {
     if !ui.live() || ui.modes.chooser.is_some() {
         return;
