@@ -7,6 +7,7 @@ fn main() {
     let version = build_version();
     println!("cargo:rustc-env=HEX_BUILD_VERSION={version}");
     build_commit(&version);
+    build_time();
     // `hex_dev_onboarding`: the first run's replay strip, in debug and
     // `HEX_TEST_BUILD=1` builds only.
     println!("cargo::rustc-check-cfg=cfg(hex_dev_onboarding)");
@@ -298,6 +299,27 @@ fn build_commit(version: &str) {
             println!("cargo:rerun-if-changed={path}");
         }
     }
+}
+
+/// The Unix time a local build was made, which its footer shows beside the
+/// version so the person can tell how fresh it is. Reproducible builds use
+/// `SOURCE_DATE_EPOCH`; every source change reruns this script so the time
+/// follows the binary.
+fn build_time() {
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    if std::env::var("HEX_LOCAL_BUILD").as_deref() != Ok("1") {
+        return;
+    }
+    let epoch = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_secs())
+        });
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rustc-env=HEX_BUILD_TIME={epoch}");
 }
 
 /// Gives the executable its icon and the "Hex" name Explorer and Task

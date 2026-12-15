@@ -4,6 +4,7 @@
 use rune::spacer;
 
 use super::*;
+use crate::desktop::i18n::clock_time;
 
 static SETTINGS_ICON: Icon = Icon {
     name: "hex-settings",
@@ -365,14 +366,23 @@ fn footer(ui: &Ui, p: Paint) -> El {
         ),
     };
     let version = match build {
-        BuildKind::Local { version, commit } => {
+        BuildKind::Local {
+            version,
+            commit,
+            built_at,
+        } => {
             let words = tr_fill("{} · Local build", &version_badge(version));
             let detail = tr("Local build · updates off");
             let version = line("version", &words, c.text_muted)
                 .role("group")
-                .label(words)
+                .label(&words)
                 .help(detail)
-                .help_above();
+                .help_above()
+                .help_delay(0.25);
+            let version = match built_at {
+                Some(built_at) => version.help_row(built_at.date_time()),
+                None => version,
+            };
             match commit {
                 Some(sha) => version.help_row(sha),
                 None => version,
@@ -604,8 +614,64 @@ pub(super) enum BuildKind {
     Local {
         version: &'static str,
         commit: Option<&'static str>,
+        built_at: Option<LocalBuildTime>,
     },
     Test,
+}
+
+/// A local build's wall-clock time, in the build machine's timezone.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct LocalBuildTime {
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+}
+
+impl LocalBuildTime {
+    pub(super) const fn fixed(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Self {
+        Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        }
+    }
+
+    fn from_unix(seconds: u64) -> Option<Self> {
+        let iso = crate::meeting::query::iso_local(seconds.saturating_mul(1_000));
+        let year = iso.get(0..4)?.parse().ok()?;
+        let month = iso.get(5..7)?.parse().ok()?;
+        let day = iso.get(8..10)?.parse().ok()?;
+        let hour = iso.get(11..13)?.parse().ok()?;
+        let minute = iso.get(14..16)?.parse().ok()?;
+        (1..=12).contains(&month).then_some(Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        })
+    }
+
+    fn clock(self) -> String {
+        clock_time(self.hour, self.minute)
+    }
+
+    /// `2026-12-15 · 2:32 PM`: the full date (year-month-day) and the clock,
+    /// for the version's help text, so a local build's age is unambiguous at
+    /// any width and in any locale's clock convention.
+    fn date_time(self) -> String {
+        format!(
+            "{:04}-{:02}-{:02} · {}",
+            self.year,
+            self.month,
+            self.day,
+            self.clock()
+        )
+    }
 }
 
 fn build_kind() -> BuildKind {
@@ -613,6 +679,9 @@ fn build_kind() -> BuildKind {
         BuildKind::Local {
             version: crate::VERSION,
             commit: option_env!("HEX_COMMIT"),
+            built_at: option_env!("HEX_BUILD_TIME")
+                .and_then(|seconds| seconds.parse().ok())
+                .and_then(LocalBuildTime::from_unix),
         }
     } else if option_env!("HEX_TEST_BUILD") == Some("1") {
         BuildKind::Test

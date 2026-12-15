@@ -711,6 +711,7 @@ pub(super) const SCENES: &[Scene] = &[
         ui.build_preview = Some(BuildKind::Local {
             version: "3.4.0",
             commit: Some("fc837db2a56858eeef61411c97737d2435e60a88"),
+            built_at: Some(LocalBuildTime::fixed(2026, 12, 15, 14, 32)),
         });
         if let Some(view) = &mut ui.view {
             view.update_status = DesktopUpdateStatus::SourceBuild;

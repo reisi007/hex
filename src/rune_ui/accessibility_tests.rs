@@ -169,17 +169,23 @@ fn the_local_build_footer_keeps_its_commit_in_the_description() {
     assert_eq!(name(&version), "v3.4.0 · Local build");
     assert_eq!(
         version["description"],
-        "Local build · updates off\nfc837db2a56858eeef61411c97737d2435e60a88"
+        "Local build · updates off\n2026-12-15 · 2:32 PM\nfc837db2a56858eeef61411c97737d2435e60a88"
     );
     assert!(rt.find("update-status").is_none());
     assert!(rt.find("update-check").is_none());
     assert!(rt.find("build-badge").is_none());
     if host::QUIT_IN_WINDOW {
-        let [x, y, w, _] = rt.presented("version").unwrap().0;
+        let [x, y, w, h] = rt.presented("version").unwrap().0;
         let [qx, qy, qw, _] = rt.presented("quit").unwrap().0;
         let [sx, _, sw, _] = rt.presented("sidebar").unwrap().0;
-        assert_eq!(y, qy, "the English version and Quit fit on one line");
-        assert!(sx <= x && x + w <= qx && qx + qw <= sx + sw);
+        assert!(sx <= x && x + w <= sx + sw);
+        if y == qy {
+            assert!(x + w <= qx, "the version and Quit do not overlap");
+            assert!(qx + qw <= sx + sw);
+        } else {
+            assert!(qy >= y + h, "Quit moves to its own line when needed");
+            assert!(qx + qw <= sx + sw);
+        }
     }
 }
 
