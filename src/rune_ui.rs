@@ -1346,15 +1346,19 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     if ui.pane == Pane::Output && !ui.labs_open {
         changed |= output::poll(ui, clock, tx);
     }
-    // Mode rows show their applications' icons, which the catalog locates.
-    if matches!(ui.pane, Pane::Modes | Pane::Output)
+    // Mode rows and Labs application chips show their applications' icons,
+    // which the catalog locates.
+    let shows_app_icons = (matches!(ui.pane, Pane::Modes | Pane::Output)
         && ui
             .settings
             .dictation_processing
             .modes
             .iter()
-            .any(|mode| !mode.applications.is_empty())
-    {
+            .any(|mode| !mode.applications.is_empty()))
+        || (ui.labs_open
+            && (!ui.settings.labs.app_blacklist_apps.is_empty()
+                || !ui.settings.labs.yolo_mode_apps.is_empty()));
+    if shows_app_icons {
         ui.modes.ensure_applications();
     }
     changed |= ui.modes.poll(ui.live());

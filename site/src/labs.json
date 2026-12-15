@@ -823,8 +823,8 @@
     },
     {
       "added": "2026-11-13",
-      "group": "models",
-      "groupTitle": "Models",
+      "group": "play",
+      "groupTitle": "Play",
       "id": "drop-transcribe",
       "oses": [
         "macos",
@@ -1289,6 +1289,19 @@
       ],
       "summary": "On Auto, transcribe only in the languages you choose, so a short clip never comes out in a language you don't speak",
       "title": "Only my languages"
+    },
+    {
+      "added": "2026-12-11",
+      "group": "play",
+      "groupTitle": "Play",
+      "id": "app-blacklist",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Choose apps where the dictation shortcut does nothing, so the key stays theirs. Dictation works as usual everywhere else. On Wayland, the desktop consumes the shortcut instead of passing the key to the app",
+      "title": "Dictation blacklist"
     }
   ]
 }

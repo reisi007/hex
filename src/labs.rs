@@ -178,6 +178,9 @@ static CAPS_LOCK_SLOW_BLINK: AtomicBool = AtomicBool::new(false);
 /// None while YOLO mode is off; an empty app list sends everywhere.
 static YOLO_MODE_APPS: RwLock<Option<Vec<String>>> = RwLock::new(None);
 
+/// None while Dictation blacklist is off; an empty app list blacklists nothing.
+static APP_BLACKLIST_APPS: RwLock<Option<Vec<String>>> = RwLock::new(None);
+
 /// None while Labs › Only my languages is off; otherwise the saved list.
 static AUTO_LANGUAGES: RwLock<Option<Vec<String>>> = RwLock::new(None);
 
@@ -232,19 +235,24 @@ pub(super) fn ensure_loaded() {
 
 #[cold]
 fn load_from_disk() {
-    let _guard = WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-    if LOADED.load(Ordering::Acquire) {
-        return;
+    {
+        let _guard = WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        if LOADED.load(Ordering::Acquire) {
+            return;
+        }
+        // A test starts from the defaults: this machine's saved switches must
+        // not decide what a test draws or measures.
+        let saved = if cfg!(test) {
+            LabsSettings::default()
+        } else {
+            AppSettings::saved_labs()
+        };
+        store_all(&saved);
+        LOADED.store(true, Ordering::Release);
     }
-    // A test starts from the defaults: this machine's saved switches must
-    // not decide what a test draws or measures.
-    let saved = if cfg!(test) {
-        LabsSettings::default()
-    } else {
-        AppSettings::saved_labs()
-    };
-    store_all(&saved);
-    LOADED.store(true, Ordering::Release);
+    // Labs › Dictation blacklist: sync the watcher's mirror with the list
+    // just published, as `apply` does, so a lazy load cannot leave it stale.
+    crate::app_blacklist::reconcile(app_blacklist_apps());
 }
 
 pub(super) fn feature_on(feature: Feature) -> bool {
@@ -359,6 +367,11 @@ fn store_all(settings: &LabsSettings) {
         .write()
         .unwrap_or_else(|error| error.into_inner()) =
         (settings.yolo_mode && reaches(Feature::YoloMode)).then(|| settings.yolo_mode_apps.clone());
+    *APP_BLACKLIST_APPS
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = (settings.app_blacklist
+        && reaches(Feature::AppBlacklist))
+    .then(|| settings.app_blacklist_apps.clone());
     *AUTO_LANGUAGES
         .write()
         .unwrap_or_else(|error| error.into_inner()) = (settings.only_my_languages
@@ -405,6 +418,9 @@ pub(crate) fn apply(settings: &LabsSettings) {
     // Labs › Pause from menu bar: turning it off resumes at once, without
     // waiting for the menu to refresh; the menu row hides itself there.
     crate::shortcut_pause::reconcile(pause_menu());
+    // Labs › Dictation blacklist: seed and start (or stop) its frontmost-app
+    // watcher from the published list; off leaves nothing blacklisted.
+    crate::app_blacklist::reconcile(app_blacklist_apps());
     // Labs › Meeting radar: turning it off immediately restores call audio.
     crate::meeting::radar::reconcile_lab(meeting_radar());
     #[cfg(target_os = "macos")]

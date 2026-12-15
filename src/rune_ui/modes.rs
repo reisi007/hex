@@ -1,8 +1,5 @@
-//! The Modes pane: the Global mode and custom modes chosen by the frontmost
-//! application, each with corrections, optional OpenCode rewriting, and
-//! transformations, built in or from the user's config. Text fields are drafts saved when
-//! typing pauses; every other edit saves at once and asks the service to
-//! reload.
+//! The Modes pane: the Global mode and custom modes chosen by the frontmost application, each with corrections, optional OpenCode rewriting, and transformations, built in or from the user's config.
+//! Text fields are drafts saved when typing pauses; every other edit saves at once and asks the service to reload.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -149,13 +146,13 @@ struct TransformationDrag {
 
 pub(super) type ChosenApplication = Result<Option<InstalledApplication>, String>;
 
-/// Where the application picker adds what it picks: the selected mode, or
-/// Labs › YOLO mode's Only in list.
+/// Where the application picker adds what it picks: the selected mode, or a Labs list (YOLO mode, Dictation blacklist).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum PickerTarget {
     #[default]
     Mode,
     YoloMode,
+    AppBlacklist,
 }
 
 enum Applications {
@@ -399,7 +396,10 @@ impl ModesPane {
         let Applications::Loaded(applications) = &self.applications else {
             return None;
         };
-        let application = applications.iter().find(|a| a.name == name)?;
+        use crate::dictation::context::application_names_equal;
+        let application = applications
+            .iter()
+            .find(|a| application_names_equal(&a.name, name))?;
         self.icon(&application.path)
     }
 
@@ -548,6 +548,7 @@ fn picked(ui: &Ui) -> Vec<String> {
             .map(|mode| mode.applications.clone())
             .unwrap_or_default(),
         PickerTarget::YoloMode => ui.settings.labs.yolo_mode_apps.clone(),
+        PickerTarget::AppBlacklist => ui.settings.labs.app_blacklist_apps.clone(),
     }
 }
 
@@ -565,14 +566,14 @@ pub(super) fn toggle_picker(ui: &mut Ui, target: PickerTarget) {
 }
 
 fn add_application(ui: &mut Ui, name: String) {
-    if ui.modes.picker_target == PickerTarget::YoloMode {
-        if !ui.settings.labs.yolo_mode_apps.contains(&name) {
-            ui.update(|settings| {
-                let apps = &mut settings.labs.yolo_mode_apps;
-                apps.push(name);
-                apps.sort_by_key(|name| name.to_lowercase());
-            });
-        }
+    if ui.modes.picker_target != PickerTarget::Mode {
+        let blacklist = ui.modes.picker_target == PickerTarget::AppBlacklist;
+        ui.update(|settings| {
+            let apps = settings.labs.picker_apps_mut(blacklist);
+            apps.push(name);
+            apps.sort_by_key(|name| name.to_lowercase());
+            apps.dedup();
+        });
         close_picker(ui);
         return;
     }
@@ -607,10 +608,9 @@ fn add_application(ui: &mut Ui, name: String) {
 
 /// Closes the application picker, clearing its search.
 pub(super) fn close_picker(ui: &mut Ui) {
-    let modes = &mut ui.modes;
-    modes.application_picker_open = false;
-    modes.application_search = TextEdit::default();
-    modes.application_highlight = Highlight::default();
+    ui.modes.application_picker_open = false;
+    ui.modes.application_search = TextEdit::default();
+    ui.modes.application_highlight = Highlight::default();
 }
 
 /// Up and Down move the application search's highlight.
@@ -623,9 +623,7 @@ fn move_application_highlight(ui: &mut Ui, event: &rune::KeyEvent) -> bool {
         .key(&event.key, &query, count)
 }
 
-/// Opens the native file dialog for an application the catalog does not
-/// list: a macOS bundle, a Windows executable, or a Linux `.desktop` entry
-/// or executable.
+/// Opens the native file dialog for an application the catalog does not list: a macOS bundle, a Windows executable, or a Linux `.desktop` entry or executable.
 fn choose_application(ui: &mut Ui) {
     if !ui.live() || ui.modes.chooser.is_some() {
         return;

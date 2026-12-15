@@ -100,9 +100,8 @@ final class AutocorrectEngine {
     private(set) var lastFixNeuralDiagnostic: TypingDecoder.NeuralDiagnostic?
     /// The language of the last revision `revision(of:)` returned: the partner's for its accents.
     var lastRevisionLanguage: KeyboardLanguage?
-    /// Experiment (Spatial autocorrect): reads the word's taps with a language model in place
-    /// of `UITextChecker`'s one-edit guesses, for the language its model was built for. Nil
-    /// while off or without a model.
+    /// Experiment (Spatial autocorrect): reads the word's taps with a language model in place of
+    /// `UITextChecker`'s one-edit guesses, for the language its model was built for. Nil while off or without a model.
     var decoder: TypingDecoder? {
         didSet { if oldValue?.model !== decoder?.model { userWordsBuilt = nil; useOwnWords(TypingDecoderModel.bundled(language.rawValue)) } }
     }
@@ -656,9 +655,8 @@ final class AutocorrectEngine {
             }
             guard let finished = Self.currentToken(in: String(before)) else { return [] }
             let previous = finished.lowercased()
-            // The model's next words first, then the typing model's bigrams, then the
-            // language's commonest words: no slot stays empty, and without the neural model
-            // the list is exactly the typing model's own.
+            // The model's next words first, then the typing model's bigrams, then the language's
+            // commonest words: no slot stays empty, and without the neural model the list is exactly the typing model's own.
             var words = neuralNextWords(after: beforeInput, previous: previous, model: predictionModel)
             if let model = predictionModel, model.language == language.rawValue {
                 words += model.nextWords(after: previous, allowing: { mayOffer($0, after: previous) })
