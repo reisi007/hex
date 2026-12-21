@@ -206,6 +206,7 @@
     <string name="hold_delay_short">Kısa</string>
     <string name="hold_delay_default">Varsayılan</string>
     <string name="hold_delay_long">Uzun</string>
+    <string name="hold_delay_custom">Özel</string>
     <string name="hold_delay_millis">%d ms</string>
     <string name="emoji_search">Emoji arama</string>
     <string name="emoji_search_detail">Emoji paneline bir arama çubuğu ekler: bulmak için “laugh” gibi bir İngilizce kelime yazın</string>
@@ -261,6 +262,8 @@
     <string name="hungarian_qwerty_detail">Macarca için QWERTZ yerine QWERTY; basılı tutulan aksanlı harfler aynı</string>
     <string name="arabic_layout">Arapça düzen</string>
     <string name="arabic_layout_detail">Klavye › Klavye düzeni\'ne Apple\'ın Arapça tuşlarıyla العربية ekler; harfler basıldığı gibi yazılır (henüz dil modeli yok)</string>
+    <string name="korean_layout">Korece düzen</string>
+    <string name="korean_layout_detail">Klavye › Klavye düzeni\'ne 두벌식 tuşlarıyla 한국어 ekler; jamo\'lar yazarken hecelere birleşir (henüz dil modeli yok)</string>
     <string name="learn_words">Yeni kelimeleri öğren</string>
     <string name="learn_words_detail">Hiçbir sözlüğün bilmediği ve yazdığınız gibi bıraktığınız bir kelime kişisel sözlüğünüze eklenir</string>
     <string name="fast_taps">Hızlı dokunuşlara esneklik</string>
@@ -291,7 +294,15 @@
     <string name="voice_bar_first">Ses çubuğu olarak aç</string>
     <string name="voice_bar_first_detail">Hex menüsünden ses çubuğu açıkken klavye küçük dikte çubuğu olarak açılır. Klavyeyi göster, klavye kapanana kadar tuşları geri getirir. Parola alanları her zaman tuşlarını alır.</string>
     <string name="hardware_keyboard">Fiziksel klavye</string>
-    <string name="hardware_keyboard_detail">Bluetooth veya USB klavye bağlıyken klavyeyi gizlemek yerine mikrofonlu ve önerili bir şerit tutar ve klavyede yazdıklarınızı düzeltir. Dikte için Ctrl+Space</string>
+    <string name="hardware_keyboard_detail">Bluetooth veya USB klavye bağlıyken klavyeyi gizlemek yerine mikrofonlu ve önerili bir şerit tutar ve klavyede yazdıklarınızı düzeltir</string>
+    <string name="hardware_shortcut">Dikte kısayolu</string>
+    <string name="hardware_shortcut_detail">Dikteyi başlatan ve durduran tuşlar. Ctrl+Space Android\'de klavye değiştirmek için de kullanılır; bunu korumak için başka birini seçin</string>
+    <string name="hardware_shortcut_ctrl_space">Ctrl+Space</string>
+    <string name="hardware_shortcut_ctrl_shift_space">Ctrl+Shift+Space</string>
+    <string name="hardware_shortcut_shift_space">Shift+Space</string>
+    <string name="hardware_shortcut_off">Yok</string>
+    <string name="hardware_shortcut_hold">Konuşmak için kısayolu basılı tut</string>
+    <string name="hardware_shortcut_hold_detail">Konuşurken kısayolu basılı tutun, metni eklemek için bırakın. Kısa bir basış yine eller serbest dikteyi başlatır</string>
     <string name="hex_key_left">Hex tuşu solda</string>
     <string name="hex_key_left_detail">Konuşmak için basılı tuttuğunuz Hex tuşunu öneri şeridinin sol ucuna taşır</string>
     <string name="volume_in_menu">Hex menüsünde ses düzeyi</string>
@@ -305,6 +316,9 @@
     <string name="key_vibration_detail">Tuşa basmaları telefonunkinin yerine sizin ayarladığınız güçte titreştirir. Dokunsal geri bildirimi ve dokunma geri bildirimini izler</string>
     <string name="key_vibration_unsupported">Bu telefon titreşim gücünü değiştiremiyor, bu yüzden tuşlar varsayılan titreşimi korur</string>
     <string name="key_vibration_percent">%%%1$d</string>
+    <string name="custom_height">Özel yükseklik</string>
+    <string name="custom_height_detail" formatted="false">Tuşların yüksekliğini Yükseklik adımları yerine %1 adımlarla ayarlar; başka bir klavyeyle tam eşleşmek için</string>
+    <string name="custom_height_percent">%%%1$d</string>
     <string name="key_colors">Tuş renkleri</string>
     <string name="key_color">Renk</string>
     <string name="key_color_black">Siyah</string>

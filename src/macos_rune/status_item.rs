@@ -15,13 +15,23 @@ use objc2_foundation::{MainThreadMarker, NSData, NSObject, NSSize, NSString};
 use crate::app_settings::{AppSettings, HotkeyBinding};
 use crate::calendar::CalendarMeeting;
 use crate::desktop::i18n::{menu_label as label, tr, tr_fill};
-use crate::desktop::tray_menu::ModelMenuEntry;
-use crate::transcription::models::{MODELS, TranscriptionModelId};
-use crate::transcription::preparation::PreparationStatus;
+use crate::transcription::models::TranscriptionModelId;
 
+mod capture_menu;
 mod dictate;
+mod icons;
+mod meeting_menu;
+mod model_menu;
+mod recent_captures;
 mod vocabulary_menu;
 
+use icons::MenuIcon;
+#[cfg(test)]
+use meeting_menu::button_timer;
+pub use meeting_menu::update_calendar_menu;
+use meeting_menu::{MeetingMenu, meeting_menu, menu_title, mute_title, refresh_upcoming};
+use model_menu::model_from_tag;
+pub use model_menu::update_transcription;
 use vocabulary_menu::refresh_vocabulary;
 
 const IDLE_ICON_PNG: &[u8] = include_bytes!("../../assets/icons/menubar-idle@2x.png");
@@ -66,6 +76,9 @@ pub enum StatusItemAction {
     CopyChapter(usize),
     /// The recording row: the Meetings pane.
     OpenMeetings,
+    /// Recent captures strip: open Screenshot History overlay (when private
+    /// history is enabled) or Hex's History pane.
+    ViewCaptureHistory,
     /// The update item: check, download, or restart into an update.
     Update,
     Quit,
@@ -154,6 +167,62 @@ objc2::define_class!(
             crate::screenshots::restore_last();
         }
 
+        #[unsafe(method(takeScreenshot:))]
+        fn take_screenshot(&self, _sender: &AnyObject) {
+            #[cfg(hex_capture)]
+            let _ = crate::screenshots::begin();
+        }
+
+        #[unsafe(method(copyScreenText:))]
+        fn copy_screen_text(&self, _sender: &AnyObject) {
+            #[cfg(hex_capture)]
+            let _ = crate::screenshots::open_text();
+        }
+
+        #[unsafe(method(recordScreen:))]
+        fn record_screen(&self, _sender: &AnyObject) {
+            #[cfg(hex_capture)]
+            let _ = crate::screenshots::record();
+        }
+
+        #[unsafe(method(captureArea:))]
+        fn capture_area(&self, _sender: &AnyObject) {
+            #[cfg(hex_capture)]
+            let _ = crate::screenshots::open_area();
+        }
+
+        #[unsafe(method(captureWindow:))]
+        fn capture_window(&self, _sender: &AnyObject) {
+            #[cfg(hex_capture)]
+            let _ = crate::screenshots::open_window();
+        }
+
+        #[unsafe(method(captureFullScreen:))]
+        fn capture_full_screen(&self, _sender: &AnyObject) {
+            #[cfg(hex_capture)]
+            let _ = crate::screenshots::capture_screen();
+        }
+
+        #[unsafe(method(toggleScreenshotHistory:))]
+        fn toggle_screenshot_history(&self, _sender: &AnyObject) {
+            #[cfg(hex_capture)]
+            crate::screenshots::toggle_history();
+        }
+
+        #[unsafe(method(openScreenshotsFolder:))]
+        fn open_screenshots_folder(&self, _sender: &AnyObject) {
+            #[cfg(hex_capture)]
+            crate::screenshots::open_folder();
+        }
+
+        #[unsafe(method(viewCaptureHistory:))]
+        fn view_capture_history(&self, _sender: &AnyObject) {
+            let _ = self
+                .ivars()
+                .actions
+                .try_send(StatusItemAction::ViewCaptureHistory);
+        }
+
         /// The status menu's delegate: it is about to open.
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, _menu: &NSMenu) {
@@ -161,11 +230,11 @@ objc2::define_class!(
             refresh_recent_dictations();
             refresh_vocabulary();
             refresh_copy_dictation_audio();
-            refresh_restore_capture();
             refresh_upcoming();
             update_pause();
             update_software(&crate::macos_rune::update_status());
             refresh_annotate();
+            refresh_capture_and_recents();
             dictate::refresh();
         }
 
@@ -357,8 +426,6 @@ enum Row {
     /// Labs › Mute the microphone while recording: hidden until a meeting
     /// records with the lab on.
     MuteMeeting,
-    /// Labs › Screenshots: hidden until the menu opens with it on.
-    RestoreCapture,
     SpeechModel,
     /// Labs › Vocabulary menu: hidden until the menu opens with it on.
     Vocabulary,
@@ -371,7 +438,7 @@ enum Row {
 /// How many upcoming meetings the menu lists at most.
 const UPCOMING_ROWS: usize = crate::calendar_menu::MAX_ROWS;
 
-const ROWS: [Row; 28] = [
+const ROWS: [Row; 27] = [
     Row::UpcomingHeader,
     Row::UpcomingSlot,
     Row::UpcomingSlot,
@@ -393,7 +460,6 @@ const ROWS: [Row; 28] = [
     Row::CopyLastDictationAudio,
     Row::CopyRecentDictation,
     Row::CopyLastMeetingTranscript,
-    Row::RestoreCapture,
     Row::SpeechModel,
     Row::Vocabulary,
     Row::Separator,
@@ -434,7 +500,6 @@ impl Row {
                 "Copy Last Meeting Transcript",
                 tr("Copy last meeting transcript"),
             ),
-            Row::RestoreCapture => label("Restore Last Capture", tr("Restore last capture")),
             Row::SpeechModel => label("Speech Model", tr("Speech model")),
             Row::Vocabulary => label("Vocabulary", tr("Vocabulary")),
             Row::Settings => label("Settings…", tr("Settings")),
@@ -470,7 +535,6 @@ impl Row {
             Row::PasteLast => sel!(pasteLast:),
             Row::CopyLastDictationAudio => sel!(copyLastDictationAudio:),
             Row::CopyLastMeetingTranscript => sel!(copyLastMeetingTranscript:),
-            Row::RestoreCapture => sel!(restoreCapture:),
             Row::Settings => sel!(openSettings:),
             Row::Update => sel!(checkForUpdates:),
             Row::Quit => sel!(quit:),
@@ -516,9 +580,29 @@ impl Row {
                 | Row::CopyLastDictationAudio
                 | Row::CopyRecentDictation
                 | Row::CopyLastMeetingTranscript
-                | Row::RestoreCapture
                 | Row::Vocabulary
         )
+    }
+
+    /// Selective SF Symbol for this row; Settings, Update, and Quit stay
+    /// icon-free.
+    fn icon(self) -> Option<MenuIcon> {
+        Some(match self {
+            Row::StopMeeting => MenuIcon::StopMeeting,
+            Row::MuteMeeting => MenuIcon::MuteMicrophone,
+            Row::CopySection => MenuIcon::CopySection,
+            Row::RecordMeeting => MenuIcon::RecordMeeting,
+            Row::Dictate => MenuIcon::Dictate,
+            Row::PauseHex => MenuIcon::PauseHex,
+            Row::Annotate => MenuIcon::Annotate,
+            Row::PasteLast => MenuIcon::PasteLast,
+            Row::CopyLastDictationAudio => MenuIcon::CopyAudio,
+            Row::CopyRecentDictation => MenuIcon::CopyRecent,
+            Row::CopyLastMeetingTranscript => MenuIcon::CopyTranscript,
+            Row::SpeechModel => MenuIcon::SpeechModel,
+            Row::Vocabulary => MenuIcon::Vocabulary,
+            _ => return None,
+        })
     }
 }
 
@@ -605,7 +689,7 @@ struct StatusItemController {
     meeting_sections_menu: Retained<NSMenu>,
     meeting_section_labels: RefCell<Vec<String>>,
     meeting_separator: Retained<NSMenuItem>,
-    meeting_button: RefCell<(String, bool)>,
+    meeting_button: RefCell<(String, bool, bool)>,
     last_meeting_menu: RefCell<Option<(bool, MeetingMenu)>>,
     /// Labs › Dictate from menu bar's row and the title on it now.
     dictate: Retained<NSMenuItem>,
@@ -628,7 +712,8 @@ struct StatusItemController {
     upcoming_labels: RefCell<Vec<String>>,
     /// The call links behind the slots now, by slot; `None` is informational.
     upcoming_meetings: RefCell<Vec<Option<CalendarMeeting>>>,
-    restore_capture: Retained<NSMenuItem>,
+    capture_menu: capture_menu::CaptureMenuItems,
+    recent_captures: recent_captures::RecentCaptures,
     /// The row and the term items its menu-open refresh rebuilds
     /// (Labs › Vocabulary menu).
     vocabulary: Retained<NSMenuItem>,
@@ -637,7 +722,10 @@ struct StatusItemController {
     update_title: RefCell<String>,
     _menu: Retained<NSMenu>,
     target: Retained<StatusItemTarget>,
-    model_items: Vec<(TranscriptionModelId, Retained<NSMenuItem>)>,
+    /// The Speech Model submenu and its model items, by tag
+    /// (`model_menu::update_transcription` rebuilds them).
+    models_menu: Retained<NSMenu>,
+    model_items: RefCell<Vec<(TranscriptionModelId, Retained<NSMenuItem>)>>,
     model_empty: Retained<NSMenuItem>,
     model_preparing: Retained<NSMenuItem>,
     model_cancel: Retained<NSMenuItem>,
@@ -676,23 +764,6 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     models.setAutoenablesItems(false);
     let vocabulary = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Vocabulary"));
     vocabulary.setAutoenablesItems(false);
-    let model_items = MODELS
-        .iter()
-        .enumerate()
-        .filter(|(_, model)| model.available())
-        .map(|(index, model)| {
-            let item = add_item(
-                &models,
-                &target,
-                model.name.as_ref(),
-                sel!(selectModel:),
-                mtm,
-            );
-            item.setTag(index as isize);
-            item.setHidden(true);
-            (model.id, item)
-        })
-        .collect();
     let model_empty = add_item(&models, &target, &no_models(), sel!(openModels:), mtm);
     model_empty.setEnabled(false);
     models.addItem(&NSMenuItem::separatorItem(mtm));
@@ -718,9 +789,18 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     ];
 
     let update_managed = crate::updater::managed_by_policy();
+    let capture_top = capture_menu::build_top(&menu, &target, mtm);
+    let mut capture_section = None;
+    let mut recent_captures = None;
     let mut rows = Vec::with_capacity(ROWS.len());
     let mut upcoming_slots = Vec::with_capacity(UPCOMING_ROWS);
     for row in ROWS {
+        if row == Row::Separator {
+            capture_section = Some(capture_menu::build_section(&menu, &target, mtm));
+            recent_captures = Some(recent_captures::RecentCaptures::install(
+                &menu, None, &target, mtm,
+            ));
+        }
         let item = match (row, row.title()) {
             (_, None) => NSMenuItem::separatorItem(mtm),
             // An item without an action is shown disabled.
@@ -744,6 +824,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
                 }
             },
         };
+        icons::apply_icon(&item, row.icon());
         if let Some(key) = row.command_key() {
             item.setKeyEquivalent(&NSString::from_str(key));
             item.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
@@ -763,6 +844,11 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
         }
         rows.push((row, item));
     }
+    let capture_menu = capture_menu::CaptureMenuItems::new(
+        capture_top,
+        capture_section.expect("capture section is built before footer"),
+    );
+    let recent_captures = recent_captures.expect("recent captures are built before footer");
     let row = |wanted: Row| {
         rows.iter()
             .find(|(row, _)| *row == wanted)
@@ -803,7 +889,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
             meeting_sections_menu,
             meeting_section_labels: RefCell::new(Vec::new()),
             meeting_separator: row(Row::MeetingSeparator),
-            meeting_button: RefCell::new((String::new(), false)),
+            meeting_button: RefCell::new((String::new(), false, false)),
             last_meeting_menu: RefCell::new(None),
             dictate: row(Row::Dictate),
             dictate_title: RefCell::new(dictate::title(false)),
@@ -823,14 +909,16 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
             upcoming_hidden: Cell::new(false),
             upcoming_labels: RefCell::new(Vec::new()),
             upcoming_meetings: RefCell::new(Vec::new()),
-            restore_capture: row(Row::RestoreCapture),
+            capture_menu,
+            recent_captures,
             vocabulary: row(Row::Vocabulary),
             vocabulary_menu: vocabulary,
             update: (!update_managed).then(|| row(Row::Update)),
             update_title: RefCell::new(Row::Update.title().unwrap_or_default()),
             _menu: menu,
             target,
-            model_items,
+            models_menu: models,
+            model_items: RefCell::new(Vec::new()),
             model_empty,
             model_preparing,
             model_cancel,
@@ -892,172 +980,14 @@ fn add_item(
     item
 }
 
-fn model_from_tag(tag: isize) -> Option<TranscriptionModelId> {
-    MODELS
-        .get(usize::try_from(tag).ok()?)
-        .filter(|model| model.available())
-        .map(|model| model.id)
-}
-
 pub fn installed() -> bool {
     STATUS_ITEM.with(|controller| controller.borrow().is_some())
-}
-
-pub fn update_transcription(entries: &[ModelMenuEntry], status: &PreparationStatus) {
-    STATUS_ITEM.with(|controller| {
-        let controller = controller.borrow();
-        let Some(controller) = controller.as_ref() else {
-            return;
-        };
-        for (model, item) in &controller.model_items {
-            let entry = entries.iter().find(|entry| entry.model == *model);
-            item.setHidden(entry.is_none());
-            if let Some(entry) = entry {
-                item.setTitle(&NSString::from_str(&entry.title));
-                item.setState(if entry.selected { 1 } else { 0 });
-                item.setEnabled(entry.enabled);
-            }
-        }
-        controller.model_empty.setHidden(!entries.is_empty());
-        controller.model_preparing.setHidden(status.model.is_none());
-        controller.model_cancel.setHidden(status.model.is_none());
-        if let Some(model) = status.model {
-            controller
-                .model_preparing
-                .setTitle(&NSString::from_str(&tr_fill(
-                    "Preparing {}…",
-                    &crate::transcription::models::definition(model).name,
-                )));
-        }
-        controller.model_error.setHidden(status.error.is_none());
-    });
-}
-
-#[derive(Debug, Default, Eq, PartialEq)]
-struct MeetingMenu {
-    status: Option<String>,
-    button_title: String,
-    recording: bool,
-    can_start: bool,
-    can_stop: bool,
-    /// Labs › Mute the microphone while recording: the row's title while it
-    /// shows, which is only while a recording runs with the lab on.
-    mute: Option<String>,
-    /// One Copy Section item per live chapter.
-    sections: Vec<String>,
-}
-
-fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool) -> MeetingMenu {
-    use crate::meeting::watcher::MeetingMenuState;
-    match state {
-        MeetingMenuState::Idle => MeetingMenu {
-            can_start: enabled,
-            ..Default::default()
-        },
-        // A stop asked while the recorder starts keeps Record disabled and
-        // says so, exactly as the tray's Stopping item does.
-        MeetingMenuState::Starting { stopping } => MeetingMenu {
-            status: Some(if *stopping {
-                tr("Stopping…").into()
-            } else {
-                tr("Starting meeting recording…").into()
-            }),
-            button_title: String::new(),
-            recording: true,
-            can_start: false,
-            can_stop: false,
-            mute: None,
-            sections: Vec::new(),
-        },
-        // A stop already went to the recorder: Stop hides, Record stays
-        // disabled, and the elapsed time holds until the transcription row
-        // takes over (as the tray's Stopping item does).
-        MeetingMenuState::Recording {
-            started,
-            stopping: true,
-            ..
-        } => MeetingMenu {
-            status: Some(tr("Stopping…").into()),
-            button_title: button_timer(
-                &crate::meeting::format_duration(started.elapsed().as_millis() as u64),
-                crate::labs::hide_meeting_menu_bar_timer(),
-            ),
-            recording: true,
-            can_start: false,
-            can_stop: false,
-            mute: None,
-            sections: Vec::new(),
-        },
-        MeetingMenuState::Recording {
-            started,
-            title,
-            chapters,
-            warning,
-            ..
-        } => {
-            let elapsed = crate::meeting::format_duration(started.elapsed().as_millis() as u64);
-            let mut status = format!("{} · {} · {elapsed}", tr("Recording"), menu_title(title));
-            // Labs › Mute the microphone while recording says so in place of
-            // the silence warning, which the microphone's own track no longer
-            // shows while Hex leaves it out.
-            let muted = crate::meeting::microphone_muted();
-            if muted {
-                status.push_str(" · ");
-                status.push_str(tr("Microphone muted"));
-            } else if warning.is_some() {
-                status.push_str(" · ");
-                status.push_str(tr("Microphone is silent"));
-            }
-            let mute = crate::labs::meeting_microphone_mute().then(mute_title);
-            MeetingMenu {
-                status: Some(status),
-                button_title: button_timer(&elapsed, crate::labs::hide_meeting_menu_bar_timer()),
-                recording: true,
-                can_start: false,
-                can_stop: true,
-                mute,
-                sections: chapters
-                    .iter()
-                    .map(|chapter| {
-                        format!(
-                            "{} · {}",
-                            crate::meeting::format_duration(chapter.start_ms),
-                            menu_title(&chapter.title)
-                        )
-                    })
-                    .collect(),
-            }
-        }
-        MeetingMenuState::Transcribing { .. } => MeetingMenu {
-            status: Some(tr("Transcribing meeting…").into()),
-            ..Default::default()
-        },
-    }
-}
-
-fn button_timer(elapsed: &str, hide: bool) -> String {
-    if hide {
-        String::new()
-    } else {
-        format!(" {elapsed}")
-    }
 }
 
 /// Whether the menu-bar icon shows: always, unless Labs › Hide menu bar
 /// icon is on and no meeting is under way.
 fn icon_shown(hide: bool, meeting_active: bool) -> bool {
     !hide || meeting_active
-}
-
-/// Labs › Mute the microphone while recording's row: choosing it does what
-/// the title says. Its title follows the switch itself, so a lab turned off
-/// under a muted recording reads Mute Microphone again as the row goes.
-fn mute_title() -> String {
-    if crate::meeting::microphone_muted() {
-        label("Unmute Microphone", tr("Unmute microphone"))
-    } else {
-        label("Mute Microphone", tr("Mute microphone"))
-    }
 }
 
 /// Labs › Pause from menu bar's row: Pause Hex while shortcuts run, Resume
@@ -1101,17 +1031,6 @@ fn annotate_menu(settings: &AppSettings, scrawl_running: bool, recording: bool) 
             .then(|| paste_last_key(Some(&settings.capture.hotkey)))
             .flatten(),
     }
-}
-
-/// A meeting title short enough for one menu line.
-fn menu_title(title: &str) -> String {
-    const MAX_CHARS: usize = 48;
-    let title = title.trim();
-    if title.chars().count() <= MAX_CHARS {
-        return title.into();
-    }
-    let cut = title.chars().take(MAX_CHARS - 1).collect::<String>();
-    format!("{}…", cut.trim_end())
 }
 
 /// How many dictations Copy Recent Dictation lists.
@@ -1203,76 +1122,93 @@ fn copy_last_dictation_audio_enabled() -> bool {
         .is_some()
 }
 
-/// Shows Restore Last Capture while Labs › Screenshots is on, as the menu
-/// opens.
-fn refresh_restore_capture() {
-    let shown = crate::labs::screenshots();
-    STATUS_ITEM.with(|controller| {
-        if let Some(controller) = controller.borrow().as_ref() {
-            controller.restore_capture.setHidden(!shown);
-        }
-    });
+/// Whether a standalone screen recording clip is active.
+pub fn clip_recording() -> bool {
+    capture_menu::active_clip_elapsed().is_some()
 }
 
-/// Labs › Upcoming meetings in menu bar's section, refreshed on the meeting
-/// tick and as the menu opens. It only formats the meeting controller's last
-/// calendar read: EventKit is never touched here.
-pub fn update_calendar_menu() {
-    refresh_upcoming();
-}
-
-fn refresh_upcoming() {
-    let section = crate::calendar_menu::section(crate::calendar::wall_clock_ms());
+/// Refreshes the Capture section, active screen-recording rows, red Hex logo
+/// tint + timer, and recent captures when settings or clip state change.
+pub fn update_capture_menu(settings: &AppSettings) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
     STATUS_ITEM.with(|controller| {
         let controller = controller.borrow();
         let Some(controller) = controller.as_ref() else {
             return;
         };
-        let Some(rows) = section else {
-            hide_upcoming(controller);
-            return;
-        };
-        let labels = rows.iter().map(|row| row.label.clone()).collect::<Vec<_>>();
-        let meetings = rows.into_iter().map(|row| row.meeting).collect::<Vec<_>>();
-        let was_hidden = controller.upcoming_hidden.replace(false);
-        let unchanged = !was_hidden && {
-            let current_labels = controller.upcoming_labels.borrow();
-            let current_meetings = controller.upcoming_meetings.borrow();
-            *current_labels == labels && *current_meetings == meetings
-        };
-        if unchanged {
-            return;
-        }
-        controller.upcoming_header.setHidden(false);
-        controller.upcoming_separator.setHidden(false);
-        controller.upcoming_empty.setHidden(!labels.is_empty());
-        for (index, item) in controller.upcoming_slots.iter().enumerate() {
-            item.setHidden(index >= labels.len());
-            if let Some(label) = labels.get(index) {
-                item.setTitle(&NSString::from_str(label));
-            }
-        }
-        // Assign after every AppKit call: no `RefCell` borrow is held across
-        // one, so a menu callback can read the shown rows meanwhile.
-        *controller.upcoming_labels.borrow_mut() = labels;
-        *controller.upcoming_meetings.borrow_mut() = meetings;
+        let clip_timer = controller.capture_menu.refresh(settings);
+        sync_status_button(controller, mtm, clip_timer.as_deref());
     });
 }
 
-/// Hides the section and forgets what it showed, so showing it again writes
-/// every row anew.
-fn hide_upcoming(controller: &StatusItemController) {
-    if controller.upcoming_hidden.replace(true) {
+fn refresh_capture_and_recents() {
+    let Some(mtm) = MainThreadMarker::new() else {
         return;
+    };
+    let settings = crate::macos_rune::runtime()
+        .and_then(|runtime| runtime.published())
+        .map(|published| published.settings.clone())
+        .unwrap_or_default();
+    STATUS_ITEM.with(|controller| {
+        let controller = controller.borrow();
+        let Some(controller) = controller.as_ref() else {
+            return;
+        };
+        let clip_timer = controller.capture_menu.refresh(&settings);
+        controller.recent_captures.refresh();
+        sync_status_button(controller, mtm, clip_timer.as_deref());
+    });
+}
+
+fn sync_status_button(
+    controller: &StatusItemController,
+    mtm: MainThreadMarker,
+    clip_timer: Option<&str>,
+) {
+    let (meeting_active, meeting_recording, meeting_title) = controller
+        .last_meeting_menu
+        .borrow()
+        .as_ref()
+        .map(|(_, menu)| {
+            (
+                menu.status.is_some(),
+                menu.recording,
+                menu.button_title.clone(),
+            )
+        })
+        .unwrap_or_default();
+    let clip_active = clip_timer.is_some();
+    let shown = icon_shown(
+        crate::labs::hide_menu_bar_icon(),
+        meeting_active || clip_active,
+    );
+    if controller.item.isVisible() != shown {
+        controller.item.setVisible(shown);
     }
-    controller.upcoming_header.setHidden(true);
-    controller.upcoming_empty.setHidden(true);
-    controller.upcoming_separator.setHidden(true);
-    for item in &controller.upcoming_slots {
-        item.setHidden(true);
+    let desired_title = clip_timer.unwrap_or(&meeting_title);
+    let mut button_state = controller.meeting_button.borrow_mut();
+    if (button_state.0 != desired_title
+        || button_state.1 != meeting_recording
+        || button_state.2 != clip_active)
+        && let Some(button) = controller.item.button(mtm)
+    {
+        button.setTitle(&NSString::from_str(desired_title));
+        let symbol = if clip_active {
+            &controller.idle_symbol
+        } else if meeting_recording {
+            &controller.recording_symbol
+        } else {
+            &controller.idle_symbol
+        };
+        button.setImage(Some(symbol));
+        icons::apply_recording_tint(&button, clip_active);
+        button_state.0.clear();
+        button_state.0.push_str(desired_title);
+        button_state.1 = meeting_recording;
+        button_state.2 = clip_active;
     }
-    controller.upcoming_labels.borrow_mut().clear();
-    controller.upcoming_meetings.borrow_mut().clear();
 }
 
 /// Shows Pause Hex while Labs › Pause from menu bar is on, reads Resume Hex
@@ -1297,6 +1233,14 @@ pub fn update_pause() {
         }
         if state.1 != title {
             controller.pause.setTitle(&NSString::from_str(&title));
+            icons::apply_icon(
+                &controller.pause,
+                Some(if crate::shortcut_pause::suspended() {
+                    MenuIcon::ResumeHex
+                } else {
+                    MenuIcon::PauseHex
+                }),
+            );
             state.1 = title;
         }
     });
@@ -1337,7 +1281,9 @@ pub fn update_annotate(settings: &AppSettings) {
     #[cfg(hex_capture)]
     let (scrawl_running, recording) = (
         crate::capture_host::scrawl_running(),
-        crate::capture_host::snapshot().recording.is_some(),
+        crate::capture_host::snapshot()
+            .recording
+            .is_some_and(|recording| !recording.clip),
     );
     #[cfg(not(hex_capture))]
     let (scrawl_running, recording) = (false, false);
@@ -1412,9 +1358,13 @@ pub fn update_meeting(state: &crate::meeting::watcher::MeetingMenuState, enabled
             return;
         };
         let menu = meeting_menu(state, enabled);
-        // A meeting starting, recording, or transcribing keeps the icon shown
-        // so it stays visible and stoppable.
-        let shown = icon_shown(crate::labs::hide_menu_bar_icon(), menu.status.is_some());
+        // A meeting starting, recording, or transcribing — or an active screen
+        // recording clip — keeps the icon shown so it stays visible and
+        // stoppable.
+        let shown = icon_shown(
+            crate::labs::hide_menu_bar_icon(),
+            menu.status.is_some() || clip_recording(),
+        );
         if controller.item.isVisible() != shown {
             controller.item.setVisible(shown);
         }
@@ -1434,6 +1384,14 @@ pub fn update_meeting(state: &crate::meeting::watcher::MeetingMenuState, enabled
         controller.meeting_mute.setHidden(menu.mute.is_none());
         if let Some(title) = &menu.mute {
             controller.meeting_mute.setTitle(&NSString::from_str(title));
+            icons::apply_icon(
+                &controller.meeting_mute,
+                Some(if crate::meeting::microphone_muted() {
+                    MenuIcon::UnmuteMicrophone
+                } else {
+                    MenuIcon::MuteMicrophone
+                }),
+            );
         }
         controller.meeting_status.setHidden(menu.status.is_none());
         controller
@@ -1460,22 +1418,9 @@ pub fn update_meeting(state: &crate::meeting::watcher::MeetingMenuState, enabled
                 .meeting_status
                 .setTitle(&NSString::from_str(status));
         }
-        let mut button_state = controller.meeting_button.borrow_mut();
-        if (button_state.0 != menu.button_title || button_state.1 != menu.recording)
-            && let Some(button) = controller.item.button(mtm)
-        {
-            button.setTitle(&NSString::from_str(&menu.button_title));
-            let symbol = if menu.recording {
-                &controller.recording_symbol
-            } else {
-                &controller.idle_symbol
-            };
-            button.setImage(Some(symbol));
-            button_state.0.clone_from(&menu.button_title);
-            button_state.1 = menu.recording;
-        }
-        drop(button_state);
         *controller.last_meeting_menu.borrow_mut() = Some((enabled, menu));
+        let clip_timer = capture_menu::active_clip_elapsed().map(|elapsed| format!(" {elapsed}"));
+        sync_status_button(controller, mtm, clip_timer.as_deref());
     });
 }
 
@@ -1607,7 +1552,6 @@ mod tests {
                 "Copy Last Dictation Audio".into(),
                 "Copy Recent Dictation".into(),
                 "Copy Last Meeting Transcript".into(),
-                "Restore Last Capture".into(),
                 "Speech Model".into(),
                 "Vocabulary".into(),
                 "—".into(),
@@ -1808,18 +1752,6 @@ mod tests {
         );
         assert_eq!(add_vocabulary_term(), "Add Term…");
         assert_eq!(open_vocabulary(), "Open Vocabulary…");
-    }
-
-    #[test]
-    fn menu_tags_only_resolve_available_catalog_models() {
-        assert_eq!(model_from_tag(-1), None);
-        assert_eq!(model_from_tag(MODELS.len() as isize), None);
-        for (index, model) in MODELS.iter().enumerate() {
-            assert_eq!(
-                model_from_tag(index as isize),
-                model.available().then_some(model.id)
-            );
-        }
     }
 
     #[test]

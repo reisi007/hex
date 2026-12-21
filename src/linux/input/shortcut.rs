@@ -20,6 +20,8 @@ pub(super) enum Shortcut {
     ModelSwitch,
     /// Labs › Meeting shortcut.
     Meeting,
+    /// Labs › Screen recording shortcut.
+    ScreenRecording,
 }
 
 // `HeldKeys` keeps one bit per shortcut.
@@ -27,7 +29,7 @@ const _: () = assert!(Shortcut::ALL.len() <= u16::BITS as usize);
 
 impl Shortcut {
     /// Every shortcut, in declaration order: `index` is its place here.
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 10] = [
         Self::Dictation,
         Self::PasteLast,
         Self::TypedText,
@@ -37,6 +39,7 @@ impl Shortcut {
         Self::SecondDictation,
         Self::ModelSwitch,
         Self::Meeting,
+        Self::ScreenRecording,
     ];
 
     pub(super) fn index(self) -> usize {
@@ -55,7 +58,8 @@ impl Shortcut {
             | Self::TypedText
             | Self::Capture
             | Self::ModelSwitch
-            | Self::Meeting => None,
+            | Self::Meeting
+            | Self::ScreenRecording => None,
         }
     }
 
@@ -64,7 +68,7 @@ impl Shortcut {
     pub(super) fn requested<'a>(
         binding: &'a LinuxHotkey,
         options: &'a HotkeyOptions,
-    ) -> [Option<(Self, &'a LinuxHotkey)>; 9] {
+    ) -> [Option<(Self, &'a LinuxHotkey)>; 10] {
         let key = |shortcut, key: &'a Option<LinuxHotkey>| key.as_ref().map(|key| (shortcut, key));
         [
             Some((Self::Dictation, binding)),
@@ -76,6 +80,7 @@ impl Shortcut {
             key(Self::SecondDictation, &options.second_dictation),
             key(Self::ModelSwitch, &options.model_switch),
             key(Self::Meeting, &options.meeting),
+            key(Self::ScreenRecording, &options.screen_recording),
         ]
     }
 
@@ -101,6 +106,7 @@ impl Shortcut {
             Self::SecondDictation => ("second-dictation", "Second dictation shortcut"),
             Self::ModelSwitch => ("model-switch", "Model switch shortcut"),
             Self::Meeting => ("meeting", "Meeting shortcut"),
+            Self::ScreenRecording => ("screen-recording", "Screen recording"),
         }
     }
 }

@@ -4,6 +4,8 @@
 use super::*;
 
 mod base_fixtures;
+#[cfg(hex_live_knobs)]
+mod knobs_preview;
 mod lab_fixtures;
 pub(super) use self::base_fixtures::{fixture, mac_fixture, portal_fixture};
 use find_popover::sidebar::scene as sidebar_search;
@@ -144,7 +146,7 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.screenshots = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
-        ui.pane = Pane::Annotate;
+        ui.pane = Pane::Capture;
     }),
     #[cfg(hex_capture)]
     ("captures-empty", |ui| {
@@ -153,7 +155,7 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.labs.screenshots = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture_empty();
-        ui.pane = Pane::Annotate;
+        ui.pane = Pane::Capture;
     }),
     // Annotate's default Annotations tab (without Labs › Screenshots).
     #[cfg(hex_capture)]
@@ -162,7 +164,7 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.capture.enabled = true;
         ui.platform.scrawl = Some(platform::ScrawlView::preview());
         ui.captures = captures::CapturesPane::fixture();
-        ui.pane = Pane::Annotate;
+        ui.pane = Pane::Capture;
     }),
     ("history-empty", |ui| {
         *ui = portal_fixture();
@@ -185,11 +187,6 @@ pub(super) const SCENES: &[Scene] = &[
         ui.history
             .unified
             .set_filter(history::unified::Filter::Annotations);
-    }),
-    #[cfg(all(target_os = "macos", hex_capture))]
-    ("mac-history-types", |ui| {
-        unified_history(ui);
-        ui.open = Some(Menu::Pick("history-type"));
     }),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-history-capture", |ui| {
@@ -502,30 +499,29 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     // Labs › New settings window: the same settings grouped by job.
     ("mac-settings-rows", settings_window),
-    ("mac-settings-rows-no-icons", |ui| {
-        *ui = mac_fixture();
-        ui.settings.labs.new_settings_window = true;
-        ui.settings.labs.new_settings_window_icons = crate::app_settings::SettingsRowsIcons::None;
-        crate::labs::apply(&ui.settings.labs);
+    ("mac-shortcuts", |ui| lab_fixtures::shortcuts(ui, "")),
+    ("mac-shortcuts-filtered", |ui| {
+        lab_fixtures::shortcuts(ui, "Esc")
     }),
-    // Labs › New settings window's agent setup, installed and then finished.
+    ("mac-settings-rows-reset", |ui| {
+        settings_window(ui);
+        ui.settings.shortcut_mode = crate::dictation::ShortcutMode::Toggle;
+        ui.settings.cancel_hotkey = HotkeyBinding::paste_last_default();
+        ui.settings.paste_last_hotkey = None;
+    }),
+    // Local Knobs preview: `mac-settings-rows` with fixture Capture
+    // (Screenshots and Annotate) available in the sidebar.
+    #[cfg(hex_live_knobs)]
+    ("mac-settings-rows-knobs", knobs_preview::scene),
+    // General's agent setup, installed and then finished.
     ("mac-settings-rows-agents-installed", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.new_settings_window = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
     }),
     ("mac-settings-rows-agents-done", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.new_settings_window = true;
         ui.settings.labs.new_settings_window_agents_done = true;
         ui.agent_card = agent_card::AgentCard::fixture(agent_card::Fixture::Ready);
-    }),
-    ("mac-settings-rows-limited-icons", |ui| {
-        *ui = mac_fixture();
-        ui.settings.labs.new_settings_window = true;
-        ui.settings.labs.new_settings_window_icons =
-            crate::app_settings::SettingsRowsIcons::Limited;
-        crate::labs::apply(&ui.settings.labs);
     }),
     // Paste last dictation changed from its default, then off: Reset brings
     // the default back.
@@ -786,7 +782,6 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("mac-update-finishing", |ui| {
         *ui = staged_update(Some(sidebar_update::MeetingHold::Finishing));
-        ui.settings.labs.new_settings_window = true;
     }),
     ("mac-update-checking", |ui| {
         *ui = mac_fixture();
@@ -1020,7 +1015,7 @@ pub(super) const SCENES: &[Scene] = &[
     #[cfg(hex_capture)]
     ("mac-scrawl-open", |ui| {
         scrawl_fixture(ui, true, |_| {});
-        ui.advanced.push(Pane::Annotate);
+        ui.capture_folds.how_it_works = true;
         ui.settings.labs.annotate_replay = true;
     }),
     #[cfg(hex_capture)]
@@ -1130,6 +1125,11 @@ pub(super) const SCENES: &[Scene] = &[
     ("mac-screenshots", labs::screenshots::scene),
     #[cfg(all(target_os = "macos", hex_capture))]
     ("mac-capture-annotate", labs::screenshots::annotate_scene),
+    // Unified Capture settings with every fold resting closed, then open.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-capture", |ui| capture_fixture(ui, false)),
+    #[cfg(all(target_os = "macos", hex_capture))]
+    ("mac-capture-expanded", |ui| capture_fixture(ui, true)),
     ("mac-labs-screenshots", |ui| {
         labs_with_some_on(ui);
         ui.settings.labs.screenshots = true;
@@ -1238,6 +1238,14 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     // Labs on Windows and Linux: only their OS's labs, groups holding a
     // lab that's on open.
+    #[cfg(hex_capture)]
+    ("windows-labs-recording", |ui| {
+        recording_fixture(ui, platform::Capabilities::WINDOWS)
+    }),
+    #[cfg(hex_capture)]
+    ("linux-labs-recording", |ui| {
+        recording_fixture(ui, platform::Capabilities::LINUX)
+    }),
     ("windows-labs", |ui| {
         *ui = fixture(DesktopShortcuts::Registered);
         ui.platform = platform::PlatformState::preview(platform::Capabilities::WINDOWS);
@@ -1338,6 +1346,23 @@ pub(super) const SCENES: &[Scene] = &[
     }),
 ];
 
+/// Unified Capture settings with every fold resting closed, or all open.
+#[cfg(all(target_os = "macos", hex_capture))]
+fn capture_fixture(ui: &mut Ui, expanded: bool) {
+    *ui = mac_fixture();
+    ui.platform.scrawl = Some(platform::ScrawlView::preview());
+    ui.settings.labs.screenshots = true;
+    ui.settings.labs.screen_recording = true;
+    ui.settings.capture.enabled = true;
+    ui.captures.view = scrawl::View::Settings;
+    ui.pane = Pane::Capture;
+    if expanded {
+        ui.capture_folds.direct_shortcuts = true;
+        ui.capture_folds.picker_window = true;
+        ui.capture_folds.how_it_works = true;
+    }
+}
+
 /// The Annotate pane with captures `enabled`, a 3-day video retention, and
 /// `adjust` applied to what the host shows.
 #[cfg(hex_capture)]
@@ -1349,7 +1374,7 @@ fn scrawl_fixture(ui: &mut Ui, enabled: bool, adjust: fn(&mut platform::ScrawlVi
     adjust(&mut view);
     ui.platform.scrawl = Some(view);
     ui.captures.view = scrawl::View::Settings;
-    ui.pane = Pane::Annotate;
+    ui.pane = Pane::Capture;
 }
 
 /// The Paste Last picker's History (macOS): the mixed History over fixture
@@ -1452,4 +1477,27 @@ fn listening(message: Option<&'static str>, held: HotkeyModifiers) -> Capture {
         message,
         held,
     }
+}
+
+/// Filter to one independent Lab; a replay can press Start and Stop without
+/// touching the real listener, microphone, display, or output folder.
+#[cfg(hex_capture)]
+fn recording_fixture(ui: &mut Ui, caps: platform::Capabilities) {
+    *ui = fixture(DesktopShortcuts::Registered);
+    ui.platform = platform::PlatformState::preview(caps);
+    ui.host = platform::PlatformHost::Fixture(Vec::new());
+    ui.settings.capture.enabled = false;
+    ui.settings.labs.screenshots = false;
+    ui.settings.labs.screen_recording = true;
+    ui.settings.screenshots.record_hotkey = None;
+    ui.settings.screenshots.folder = Some(
+        if caps.os == platform::Os::Windows {
+            r"C:\Videos\Hex"
+        } else {
+            "/home/demo/Videos/Hex"
+        }
+        .into(),
+    );
+    ui.labs_open = true;
+    ui.lab_store.search = rune::TextEdit::new("screen recording".to_owned());
 }

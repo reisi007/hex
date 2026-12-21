@@ -1,8 +1,7 @@
-//! The shots and recordings just taken, as cards stacked in the
-//! bottom-right corner of the display under the pointer, as CleanShot's
-//! Quick Access Overlay shows them: the newest nearest the corner, the older
-//! ones above it. Each stays until it's closed, or with Labs › Auto-close
-//! screenshot cards on, until it has sat [`AUTO_CLOSE_S`] untouched. A click
+//! Recent captures stack inward from the selected display corner.
+//! Each stays until dismissed, or with auto-close on (on by default in dev
+//! builds, Labs › Auto-close screenshot cards in stable), until it has sat
+//! [`AUTO_CLOSE_S`] untouched. A click
 //! opens one in the editor, a drag carries its file out, ✕ closes it, and
 //! a right-click offers the rest. While the pointer is on a card, its keys work
 //! (`screenshots::key` takes them in the session tap): ⌘C copies, ⌘S shows
@@ -28,19 +27,25 @@ mod flight;
 #[cfg(target_os = "macos")]
 mod mac_drop;
 mod shutter;
+mod stack;
+mod stack_delete;
+mod stack_host;
 #[cfg(target_os = "macos")]
-mod trash_drop;
-mod trash_motion;
-mod trash_view;
-mod trash_zone;
+pub(crate) use stack_host::Thumbnail;
+use stack_host::pin_display;
+#[cfg(target_os = "macos")]
+#[allow(unused_imports)]
+pub(crate) use stack_host::reconcile_stack;
+#[cfg(test)]
+mod stack_tests;
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use rune::{OverlayHandle, OverlaySpec, ScreenEdge, Spring, Tx};
+use rune::{KeyPolicy, OverlayHandle, OverlayPlacement, OverlaySpec, Spring, Tx};
 
 use self::flight::Flight;
 use self::shutter::Launch;
@@ -49,37 +54,28 @@ use self::shutter::Launch;
 pub(crate) const NOMINAL: (f32, f32) = (1440.0, 900.0);
 /// The display a fixture card rests on, small enough to read in a golden.
 const PREVIEW: (f32, f32) = (400.0, 300.0);
-const CARD_MAX: (f32, f32) = (240.0, 168.0);
-/// The corner the card's own corner follows. macOS gives no display's
-/// corner radius (and a MacBook's bottom corners are square glass), so this
-/// is a design constant: the card's corner is concentric with it.
-const SCREEN_RADIUS: f32 = 30.0;
-/// From the display's edges to the cards'.
-const INSET: f32 = 16.0;
+const CARD_MAX: (f32, f32) = (204.0, 144.0);
+/// From the visible work area's edges to the cards.
+const INSET: f32 = rune::tok::space::S6;
 /// Between stacked cards.
 const GAP: f32 = 12.0;
-/// Concentric with [`SCREEN_RADIUS`], and so the capture capsule's shell.
-const RADIUS: f32 = SCREEN_RADIUS - INSET;
-/// ✕ sits inside the card's corner, its corner concentric with the card's.
-const CLOSE_INSET: f32 = 6.0;
-const CLOSE_RADIUS: f32 = RADIUS - CLOSE_INSET;
+const RADIUS: f32 = super::capture_capsule::surface::SHELL_RADIUS;
 const FADE: Spring = Spring::new(0.15, 0.0);
 /// Out past the display's edge: short, critically damped, no bounce.
 const LEAVE: Spring = Spring::new(0.18, 0.0);
 const REDUCED: Spring =
     super::capture_capsule::tuning::spring(crate::rune_hud::spring::REDUCED_FADE);
-/// How far it leans back as it leaves, about its bottom-right corner.
+/// How far it leans back as it leaves, about its anchored corner.
 const TRAVEL_SCALE: f32 = 0.94;
 /// How long leaving takes, before the empty overlay hides.
 const LEAVE_S: f64 = 0.26;
 /// How long a note such as "Copied" shows on its card.
 const NOTE_S: f64 = 1.6;
 /// How long a resting card waits, with the pointer off it, no note on it and
-/// not open in the editor, before it closes itself while Labs › Auto-close
-/// screenshot cards is on: about as long as macOS's own floating thumbnail.
-const AUTO_CLOSE_S: f64 = 5.0;
-/// The recording pill's height, inside the card's bottom-left corner.
-const PILL_H: f32 = 24.0;
+/// not open in the editor, before it closes itself while auto-close is on:
+/// long enough to come back to a shot, short enough that cards don't pile up
+/// in the corner.
+const AUTO_CLOSE_S: f64 = 30.0;
 
 /// How many closed cards Restore Last Capture can bring back.
 const RECENT: usize = 10;
@@ -142,14 +138,35 @@ pub(crate) struct Shot {
 #[derive(Clone, Debug)]
 pub(crate) struct Recording {
     pub(crate) duration_ms: u64,
+    pub(crate) bytes: Option<u64>,
+    pub(crate) has_audio: bool,
     /// The words said over it, for the editor.
     pub(crate) words: Vec<editor::clip::Word>,
 }
+
+/// Whether `a` and `b` name the same recording file.
+fn same_recording(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// A delivery-owned guard keeps temporary URLs alive across asynchronous handoffs.
+type Lease = std::sync::Arc<dyn Send + Sync>;
 
 /// One card in the stack.
 struct Entry {
     id: u64,
     shot: Shot,
+    identity: Option<files::Identity>,
+    lease: Option<Lease>,
+    /// True only for a durable card whose lease holds private sources instead
+    /// of the movie file: closing releases that lease and still allows Restore.
+    restorable_lease: bool,
     /// Where it is on the display, heading for its slot: from where it was
     /// taken, or in past the display's edge.
     flight: Flight,
@@ -232,6 +249,7 @@ pub(crate) enum CardKey {
     Edit,
     /// Right-click: Open in Preview (macOS) or the default viewer.
     Preview,
+    Pin,
     /// ⌘W or Escape.
     Close,
     /// Return: the file is already saved, so this closes it. Only the
@@ -246,6 +264,18 @@ pub(crate) enum CardKey {
 pub(crate) struct Cards {
     /// Oldest first; the last is nearest the corner.
     cards: Vec<Entry>,
+    layout: stack::Layout,
+    /// Ask before moving a card's file to Trash, synced from the saved
+    /// screenshot settings whenever the stack is positioned or reconciled.
+    confirm_delete: bool,
+    #[cfg(target_os = "macos")]
+    observer: Option<stack_host::DisplayObserver>,
+    // The open editor can outlive an overflowed card.
+    editor_leases: std::collections::HashMap<u64, Lease>,
+    focused: Option<u64>,
+    menu: Option<u64>,
+    file_drag: Option<u64>,
+    deletion: Option<stack_delete::Deletion>,
     /// The cards closed last, the newest last, at most [`RECENT`].
     closed: Vec<Entry>,
     /// The macOS display ID the stack is currently pinned to.
@@ -254,10 +284,6 @@ pub(crate) struct Cards {
     screen: (f32, f32),
     /// The card under the pointer.
     hovered: Option<u64>,
-    /// The card being dragged out while Labs › Unified capture is on.
-    dragging: Option<u64>,
-    /// The Trash zone's motion while a card drags, and as it takes one.
-    trash: trash_motion::Trash,
     /// The shutter's flash over the area just shot.
     flash: Option<shutter::Flash>,
     next: u64,
@@ -270,6 +296,10 @@ pub(crate) struct Cards {
     /// Whether Reduce Motion is on, as the view last saw it.
     reduced: Cell<bool>,
     overlay: Option<OverlayHandle<Cards>>,
+    #[cfg(test)]
+    /// Stands in for the filesystem worker in tests: true leaves the deletion
+    /// pending for `deleted`, false fails to start it.
+    delete_with: Option<Box<dyn FnMut(u64) -> bool + Send>>,
 }
 
 impl Cards {
@@ -279,6 +309,11 @@ impl Cards {
     pub(crate) fn still(shots: Vec<Shot>, screen: (f32, f32), hovered: Option<usize>) -> Self {
         let mut cards = Self {
             screen,
+            // Preserve the original right-aligned fixture coordinates.
+            layout: stack::Layout {
+                corner: crate::app_settings::ScreenshotCorner::BottomRight,
+                area: None,
+            },
             ..Self::default()
         };
         for shot in shots {
@@ -299,12 +334,39 @@ impl Cards {
     /// was taken on the display, or else past the display's edge. The
     /// oldest cards that no longer fit on the display close.
     fn push(&mut self, shot: Shot, capture: Option<[f32; 4]>, sharp: Option<rune::Image>) -> u64 {
+        let identity = files::Identity::read(&shot.path);
+        self.insert(shot, capture, sharp, identity, None)
+    }
+
+    fn insert(
+        &mut self,
+        shot: Shot,
+        capture: Option<[f32; 4]>,
+        sharp: Option<rune::Image>,
+        identity: Option<files::Identity>,
+        lease: Option<Lease>,
+    ) -> u64 {
+        self.insert_with(shot, capture, sharp, identity, lease, false)
+    }
+
+    fn insert_with(
+        &mut self,
+        shot: Shot,
+        capture: Option<[f32; 4]>,
+        sharp: Option<rune::Image>,
+        identity: Option<files::Identity>,
+        lease: Option<Lease>,
+        restorable_lease: bool,
+    ) -> u64 {
         self.next += 1;
         let id = self.next;
         let poster = sharp.clone().filter(|_| shot.recording.is_some());
         self.cards.push(Entry {
             id,
             shot,
+            identity,
+            lease,
+            restorable_lease,
             flight: Flight::at([0.0; 4], 1.0),
             launch: Launch::new(capture.is_some()),
             drawn: Cell::new(false),
@@ -315,21 +377,17 @@ impl Cards {
             idle: None,
         });
         self.leaving = None;
-        let room = self.screen.1 - 2.0 * INSET;
-        while self.cards.len() > 1 && self.stack_height() > room {
-            let oldest = self.cards[0].id;
-            self.retire(oldest);
-        }
-        if let Some((_, slot)) = self.slots().into_iter().find(|(at, _)| *at == id)
-            && let Some(card) = self.cards.iter_mut().find(|card| card.id == id)
-        {
+        self.trim();
+        if let Some((_, slot)) = self.slots().last().filter(|(at, _)| *at == id).copied() {
             let [x, y, w, h] = slot;
+            let start = [x + self.offscreen(slot), y, w, h];
+            let card = self.cards.last_mut().expect("newest slot");
             card.flight = match capture {
-                // As the shot itself, flat on the display it was part of.
-                Some(rect) => Flight::from_to(rect, 0.0, slot, 1.0),
-                None => Flight::from_to([x + w + INSET, y, w, h], 1.0, slot, 1.0),
+                Some(rect) => Flight::from_to(rect, 0., slot, 1.),
+                None => Flight::from_to(start, 1., slot, 1.),
             };
         }
+        self.publish_home();
         id
     }
 
@@ -347,8 +405,8 @@ impl Cards {
     /// file is gone; false when there's none.
     fn restore(&mut self) -> bool {
         while let Some(card) = self.closed.pop() {
-            if card.shot.path.exists() {
-                self.push(card.shot, None, None);
+            if card.identity.is_some() && files::Identity::read(&card.shot.path) == card.identity {
+                self.insert(card.shot, None, None, card.identity, card.lease);
                 self.restorable();
                 return true;
             }
@@ -367,40 +425,29 @@ impl Cards {
             card.note = None;
             card.sharp = None;
             card.poster = None;
+            if card.lent != Lent::No
+                && let Some(guard) = card.lease.take()
+            {
+                self.editor_leases.insert(id, guard);
+                return;
+            }
             card.lent = Lent::No;
             card.idle = None;
+            // Restore is for durable files. A dismissed temporary card
+            // must release its claim on the backing file. A durable card whose
+            // lease only holds private sources is restorable once closed:
+            // release that source lease now and restore the movie without it.
+            if card.lease.is_some() && !card.restorable_lease {
+                return;
+            }
+            card.lease = None;
+            card.restorable_lease = false;
             self.closed.push(card);
             if self.closed.len() > RECENT {
                 self.closed.remove(0);
             }
             self.restorable();
         }
-    }
-
-    /// The stack's height, cards and gaps.
-    fn stack_height(&self) -> f32 {
-        let heights: f32 = self.cards.iter().map(|card| card_size(&card.shot).1).sum();
-        heights + GAP * self.cards.len().saturating_sub(1) as f32
-    }
-
-    /// Each card's id and rectangle on the display, oldest first: the newest
-    /// in the corner, each older one above the one after it.
-    fn slots(&self) -> Vec<(u64, [f32; 4])> {
-        let (sw, sh) = self.screen;
-        let mut bottom = sh - INSET;
-        let mut slots: Vec<(u64, [f32; 4])> = self
-            .cards
-            .iter()
-            .rev()
-            .map(|card| {
-                let (w, h) = card_size(&card.shot);
-                let y = bottom - h;
-                bottom = y - GAP;
-                (card.id, [sw - INSET - w, y, w, h])
-            })
-            .collect();
-        slots.reverse();
-        slots
     }
 
     fn get(&self, id: u64) -> Option<&Entry> {
@@ -413,31 +460,17 @@ impl Cards {
         if self.hovered == Some(id) {
             self.hover(None);
         }
-        if self.dragging == Some(id) {
-            self.dragging = None;
-            trash_zone::clear();
-        }
         with_home(|home| {
             if home.is_some_and(|(lent, _)| lent == id) {
                 *home = None;
             }
         });
-        Some(self.cards.remove(at))
-    }
-
-    /// The stack follows the newest shot to its display, `screen` points
-    /// large, anchoring resting cards in the new corner and updating Trash.
-    fn move_to(&mut self, screen: (f32, f32)) {
-        if self.screen != screen {
-            self.screen = screen;
-            let slots = self.slots();
-            for (card, (_, slot)) in self.cards.iter_mut().zip(slots) {
-                if card.flight.resting() {
-                    card.flight.jump(slot, 1.0);
-                }
-            }
-            self.republish_trash();
+        if self.focused == Some(id) {
+            self.focused = None;
         }
+        let card = self.cards.remove(at);
+        self.publish_home();
+        Some(card)
     }
 
     fn hover(&mut self, id: Option<u64>) {
@@ -445,17 +478,29 @@ impl Cards {
         HOVERED.store(id.is_some(), Ordering::Release);
     }
 
+    fn drag_began(&mut self, id: u64, tx: &mut Tx) {
+        self.file_drag = Some(id);
+        tx.wake_after(Duration::ZERO);
+    }
+
+    fn drag_ended(&mut self, id: u64, tx: &mut Tx) {
+        if self.file_drag == Some(id) {
+            self.file_drag = None;
+            tx.wake_after(Duration::ZERO);
+        }
+    }
+
     /// Closes card `id`: it leaves, and the cards above it move down.
     /// Restore Last Capture can bring it back.
     fn close(&mut self, id: u64, tx: &mut Tx) {
-        if self.get(id).is_some() {
+        if self.get(id).is_some() && !self.busy(id) {
             self.retire(id);
             tx.animated();
             tx.wake_after(Duration::ZERO);
         }
     }
 
-    /// Takes card `id` away for good, its file going to the Trash.
+    /// Only after the worker has moved the file to Trash.
     fn discard(&mut self, id: u64, tx: &mut Tx) {
         if self.remove(id).is_some() {
             tx.animated();
@@ -474,6 +519,9 @@ impl Cards {
 
     /// What `key` does to card `id`.
     fn act(&mut self, id: u64, key: CardKey, tx: &mut Tx) {
+        if self.deletion.is_some() || self.busy(id) {
+            return;
+        }
         let Some(card) = self.get(id).filter(|card| card.lent == Lent::No) else {
             return;
         };
@@ -483,12 +531,18 @@ impl Cards {
             CardKey::Edit => self.open(id, tx),
             CardKey::Preview => files::open_in_preview(path),
             CardKey::Close | CardKey::Keep => self.close(id, tx),
-            CardKey::Copy => files::copy(path, recording, self.overlay.clone(), id),
+            CardKey::Copy => files::copy(
+                path,
+                recording,
+                self.overlay.clone(),
+                id,
+                card.lease.clone(),
+            ),
             CardKey::Reveal => files::reveal(&path),
-            CardKey::Trash => {
-                self.discard(id, tx);
-                files::trash(path);
-            }
+            CardKey::Trash => self.ask_delete(id, tx),
+            #[cfg(target_os = "macos")]
+            CardKey::Pin if !recording => crate::rune_ui::screenshot_pin::open(path),
+            CardKey::Pin => {}
         }
     }
 
@@ -517,11 +571,26 @@ impl Cards {
                     recording.words.clone(),
                     preview,
                     from,
+                    card.lease.clone(),
                 );
             }
             None => editor::open_from_card(path, preview, from),
         }
         tx.wake_after(Duration::ZERO);
+    }
+
+    /// Updates the words on every recording card backed by `movie`.
+    fn update_recording_words(&mut self, movie: &Path, words: Vec<editor::clip::Word>) -> bool {
+        let mut changed = false;
+        for card in self.cards.iter_mut().chain(self.closed.iter_mut()) {
+            if let Some(recording) = &mut card.shot.recording
+                && same_recording(&card.shot.path, movie)
+            {
+                recording.words = words.clone();
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Card `id` lent to the editor, still showing until the editor draws
@@ -539,6 +608,9 @@ impl Cards {
             reduced,
         };
         let target = card.flight.target();
+        if self.focused == Some(id) {
+            self.focused = None;
+        }
         with_home(|home| *home = Some((id, target)));
         if self.hovered == Some(id) {
             self.hover(None);
@@ -548,6 +620,9 @@ impl Cards {
 
     /// The editor draws card `id` now, or hands it back.
     fn lend(&mut self, id: u64, lent: Lent, tx: &mut Tx) {
+        if lent == Lent::No {
+            self.editor_leases.remove(&id);
+        }
         if let Some(card) = self.cards.iter_mut().find(|card| card.id == id) {
             card.lent = lent;
             if lent == Lent::No {
@@ -589,6 +664,21 @@ fn lend(id: u64, lent: Lent) {
     tests::LENT.with(|lent_now| lent_now.borrow_mut().push((id, lent)));
 }
 
+/// Pushes late-arriving words to a matching recording card and the open editor.
+#[allow(dead_code)]
+pub(crate) fn update_recording_words(movie: &Path, words: Vec<editor::clip::Word>) {
+    if let Some(cards) = CARDS.get() {
+        let movie_for_cards = movie.to_path_buf();
+        let words_for_cards = words.clone();
+        cards.update(move |s, tx| {
+            if s.update_recording_words(&movie_for_cards, words_for_cards) {
+                tx.wake_after(Duration::ZERO);
+            }
+        });
+    }
+    editor::update_recording_words(movie, words);
+}
+
 /// Follows `capture.show_overlays_in_recordings` on the thumbnail cards overlay.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn show_in_recordings(shown: bool) {
@@ -598,24 +688,23 @@ pub(crate) fn show_in_recordings(shown: bool) {
 }
 
 /// Where card `id`, open in the editor, rests now; none once it's gone.
+#[cfg(test)]
 fn home(id: u64) -> Option<[f32; 4]> {
     with_home(|home| home.filter(|(at, _)| *at == id).map(|(_, rect)| rect))
 }
 
-/// A card's size: its shot fitted into [`CARD_MAX`].
-fn card_size(shot: &Shot) -> (f32, f32) {
-    let [w, h] = shot.size;
-    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-    let fit = (CARD_MAX.0 / w).min(CARD_MAX.1 / h);
-    ((w * fit).round().max(48.0), (h * fit).round().max(32.0))
+/// Every card uses the same fixed size before the stack clamps it to the work area.
+fn card_size(_shot: &Shot) -> (f32, f32) {
+    CARD_MAX
 }
 
 fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
     step(s, now, tx, crate::labs::screenshot_auto_close())
 }
 
-/// One poll of the cards at `now`; `auto_close` is Labs › Auto-close
-/// screenshot cards, read each poll so turning it off keeps every card.
+/// One poll of the cards at `now`; `auto_close` is
+/// `labs::screenshot_auto_close`, read each poll so turning it off keeps
+/// every card.
 fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
     s.now = now;
     let dt = flight::tick(&mut s.stepped, now);
@@ -638,17 +727,8 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
             shutter::Phase::Waiting(until) => soonest(until),
         }
     }
-    let (trash_changed, trash_wake) = s.step_trash(now, dt, reduced);
-    if trash_changed {
-        changed = true;
-    }
-    if let Some(wake) = trash_wake {
-        soonest(wake);
-        if wake <= now {
-            flying = true;
-        }
-    }
     let hovered = s.hovered;
+    let deleting = s.deletion.map(|d| d.id);
     let mut expired = Vec::new();
     let slots = s.slots();
     for (card, (_, slot)) in s.cards.iter_mut().zip(slots) {
@@ -662,10 +742,17 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
             card.launch = Launch::Flying;
         } else if card.lent == Lent::No {
             let was_resting = card.flight.resting();
+            // The stack's clock may already be running for a shutter or
+            // an older card. The new flight starts with zero elapsed time.
+            let elapsed = if card.launch == Launch::Flying {
+                dt
+            } else {
+                0.
+            };
             if let Some(look_again) = card.launch.step(card.drawn.get(), now) {
                 // Still where it started, until it has been seen there.
                 soonest(look_again);
-            } else if card.flight.step(slot, 1.0, dt) {
+            } else if card.flight.step(slot, 1.0, elapsed) {
                 soonest(now);
                 flying = true;
                 changed = true;
@@ -692,7 +779,10 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         let waiting = auto_close
             && card.lent == Lent::No
             && hovered != Some(card.id)
-            && s.dragging != Some(card.id)
+            && s.focused != Some(card.id)
+            && deleting != Some(card.id)
+            && s.menu != Some(card.id)
+            && s.file_drag != Some(card.id)
             && card.note.is_none()
             && card.flight.resting();
         if waiting {
@@ -716,7 +806,7 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         soonest(now);
         changed = true;
     }
-    if s.cards.is_empty() && s.flash.is_none() && !s.trash.swallowing() {
+    if s.cards.is_empty() && s.flash.is_none() {
         let at = *s.leaving.get_or_insert(now);
         if now - at >= LEAVE_S {
             s.leaving = None;
@@ -739,189 +829,94 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
     changed
 }
 
-/// The cards' overlay, as the screenshot thread holds it.
-#[derive(Clone)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) struct Thumbnail {
-    overlay: OverlayHandle<Cards>,
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-impl Thumbnail {
-    /// Adds the overlay, hidden, made the first time it shows.
-    pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> Self {
-        let spec = OverlaySpec::new("Hex screenshot", NOMINAL, card::view)
-            .edge(ScreenEdge::Bottom)
-            .margin(0.0)
-            .align(rune::Align::End)
-            .inset(0.0)
-            .interactive(true)
-            .options(rune::OverlayOptions {
-                display: rune::DisplayTarget::UnderPointer,
-                exclude_from_capture: !crate::capture_host::own_windows_recorded(),
-                input: rune::OverlayInput::Regions,
-                ..Default::default()
-            })
-            .frame_latency(1)
-            .release_gpu_when_hidden()
-            .poll(poll)
-            .on_created(|created| {
-                #[cfg(target_os = "macos")]
-                trash_drop::attach(created.window_number);
-                #[cfg(not(target_os = "macos"))]
-                let _ = created;
-            });
-        let overlay = app.overlay(spec, Cards::default());
-        let handle = overlay.clone();
-        overlay.update(move |s, _| s.overlay = Some(handle));
-        let _ = CARDS.set(overlay.clone());
-        Self { overlay }
-    }
-
-    /// Shows the shot `taken` nearest the corner of its display, above any
-    /// before it, flying in from where it was taken. Safe from any thread;
-    /// waits for the decode.
-    pub(crate) fn show(&self, taken: Taken) {
-        self.present(taken, None);
-    }
-
-    /// Shows the recording `taken`, from its first frame, as [`Self::show`]
-    /// does a shot. Nothing talks over it: it already has its words.
-    pub(crate) fn show_recording(&self, taken: Taken, recording: Recording) {
-        self.present(taken, Some(recording));
-    }
-
-    /// Brings back the card closed last, nearest the corner of the display
-    /// the cards were last on. Safe from any thread.
-    pub(crate) fn restore(&self) {
-        let handle = self.overlay.clone();
-        self.overlay.update(move |s, tx| {
-            if s.restore() {
-                handle.show();
-                tx.animated();
-                tx.wake_after(Duration::ZERO);
-            }
-        });
-    }
-
-    /// What `key` does to the card under the pointer, if any. Safe from
-    /// any thread.
-    pub(crate) fn key(&self, key: CardKey) {
-        self.overlay.update(move |s, tx| {
-            if let Some(id) = s.hovered {
-                s.act(id, key, tx);
-            }
-        });
-    }
-
-    /// The shutter: a flash over `rect` of the display `display_id` (`screen`
-    /// points large), just shot. Skipped under Reduce Motion so an empty
-    /// overlay window is never shown. Safe from any thread.
-    pub(crate) fn flash(&self, display_id: Option<u32>, screen: (f32, f32), rect: [f32; 4]) {
-        let handle = self.overlay.clone();
-        self.overlay.update(move |s, tx| {
-            if s.reduced.get() || system_reduced_motion() {
-                return;
-            }
-            s.leaving = None;
-            s.display_id = display_id;
-            s.move_to(screen);
-            s.flash = Some(shutter::Flash::over(rect, screen));
-            pin_display(&handle, display_id);
-            handle.resize(screen);
-            handle.show();
-            tx.animated();
-            tx.wake_after(Duration::ZERO);
-        });
-    }
-
-    /// Dismisses an in-flight shutter flash when encoding or saving its shot
-    /// fails, hiding the overlay immediately if no cards are showing.
-    pub(crate) fn cancel_flash(&self) {
-        let handle = self.overlay.clone();
-        self.overlay.update(move |s, tx| {
-            if s.flash.take().is_some() {
-                if s.cards.is_empty() && !s.trash.swallowing() {
-                    s.leaving = None;
-                    handle.hide();
-                } else {
-                    tx.wake_after(Duration::ZERO);
-                }
-            }
-        });
-    }
-
-    fn present(&self, taken: Taken, recording: Option<Recording>) {
-        let Taken {
-            path,
-            width,
-            height,
-            rgba,
-            sharp,
-            full_size,
-            scale,
-            display_id,
-            screen,
-            capture,
-        } = taken;
-        let images = rune::ImageCache::new(std::sync::Arc::new(|| {}));
-        let image = images.rgba(width, height, rgba);
-        let sharp = sharp.map(|(w, h, rgba)| images.rgba(w, h, rgba));
-        if image.wait().is_err() {
-            return;
-        }
-        let sharp = sharp.filter(|sharp| sharp.wait().is_ok());
-        let handle = self.overlay.clone();
-        self.overlay.update(move |s, tx| {
-            s.display_id = display_id;
-            s.move_to(screen);
-            let shot = Shot {
-                path,
-                image,
-                size: [width, height],
-                full_size,
-                scale: scale.max(1.0),
-                recording,
-            };
-            s.push(shot, capture, sharp);
-            pin_display(&handle, display_id);
-            handle.resize(screen);
-            handle.show();
-            tx.animated();
-            tx.wake_after(Duration::ZERO);
-        });
-    }
-}
-
-fn pin_display(overlay: &OverlayHandle<Cards>, display_id: Option<u32>) {
-    #[cfg(target_os = "macos")]
-    let target = display_id.map_or(rune::DisplayTarget::UnderPointer, |id| {
-        rune::DisplayTarget::Native(rune::NativeDisplayId::MacOS(id))
-    });
-    #[cfg(not(target_os = "macos"))]
-    let target = {
-        let _ = display_id;
-        rune::DisplayTarget::UnderPointer
-    };
-    overlay.set_display(target);
-}
-
-#[cfg(target_os = "macos")]
-fn system_reduced_motion() -> bool {
-    unsafe {
-        use objc2::{class, msg_send};
-        let workspace: *mut objc2::runtime::AnyObject =
-            msg_send![class!(NSWorkspace), sharedWorkspace];
-        let reduced: objc2::runtime::Bool =
-            msg_send![workspace, accessibilityDisplayShouldReduceMotion];
-        reduced.as_bool()
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn system_reduced_motion() -> bool {
-    false
-}
-
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod source_lease_tests {
+    use super::*;
+    use std::sync::{Arc, Weak};
+
+    fn durable_recording(name: &str) -> (Shot, files::Identity) {
+        let folder =
+            std::env::temp_dir().join(format!("hex-source-card-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("movie.mp4");
+        std::fs::write(&path, b"movie").unwrap();
+        let identity = files::Identity::read(&path).unwrap();
+        let image = rune::ImageCache::new(Arc::new(|| {})).rgba(1, 1, vec![255; 4]);
+        (
+            Shot {
+                path,
+                image,
+                size: [1, 1],
+                full_size: Some([1, 1]),
+                scale: 1.0,
+                recording: Some(Recording {
+                    duration_ms: 100,
+                    bytes: None,
+                    has_audio: false,
+                    words: Vec::new(),
+                }),
+            },
+            identity,
+        )
+    }
+
+    fn guard() -> (Lease, Weak<()>) {
+        let concrete = Arc::new(());
+        let weak = Arc::downgrade(&concrete);
+        let lease: Lease = concrete;
+        (lease, weak)
+    }
+
+    #[test]
+    fn durable_source_lease_card_is_restorable_after_releasing_sources() {
+        let (shot, identity) = durable_recording("restorable");
+        let path = shot.path.clone();
+        let mut cards = Cards {
+            screen: (800.0, 600.0),
+            ..Cards::default()
+        };
+        let (lease, weak) = guard();
+        let id = cards.insert_with(shot, None, None, Some(identity), Some(lease), true);
+        assert!(cards.get(id).unwrap().lease.is_some());
+
+        cards.retire(id);
+        assert!(cards.get(id).is_none());
+        assert!(
+            weak.upgrade().is_none(),
+            "closing the durable card releases its source lease"
+        );
+        assert!(
+            cards
+                .closed
+                .iter()
+                .any(|card| card.id == id && card.lease.is_none())
+        );
+        assert!(cards.restore());
+        let restored = cards.cards.last().unwrap();
+        assert_eq!(restored.shot.path, path);
+        assert!(restored.lease.is_none());
+        assert!(!restored.restorable_lease);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn temporary_movie_lease_cards_are_still_not_restorable() {
+        let (shot, identity) = durable_recording("temporary");
+        let path = shot.path.clone();
+        let mut cards = Cards {
+            screen: (800.0, 600.0),
+            ..Cards::default()
+        };
+        let (lease, weak) = guard();
+        let id = cards.insert_with(shot, None, None, Some(identity), Some(lease), false);
+        cards.retire(id);
+        assert!(weak.upgrade().is_none());
+        assert!(cards.closed.is_empty());
+        assert!(!cards.restore());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}

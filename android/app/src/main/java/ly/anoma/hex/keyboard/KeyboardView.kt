@@ -19,8 +19,9 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard, val 
     /** Labs › Keyboard › Key colors as these keys were built: another choice builds a new view. */
     val paints = KeyPaints(context, ime.feedback.drawnKeyColor)
     private val feedback = LetterFeedback(this, paints)
-    /** The rows' height these keys were built at (Settings › Keyboard › Height on this screen). */
-    private val size = KeySize.of(resources, ime.feedback.height)
+    /** The rows' height these keys were built at (Settings › Keyboard › Height, or Labs › Keyboard › Custom height,
+     * on this screen). */
+    private val size = KeySize.of(resources, ime.feedback.heightShare)
     private val strip = StripView(context, ime, this, compact)
     private val keys = KeyPlaneView(context, ime, this, feedback, size)
     private val menu: SpeechMenu
@@ -51,11 +52,12 @@ internal class KeyboardView(context: Context, private val ime: HexKeyboard, val 
         if (compact) keys.visibility = GONE
         menu = SpeechMenu(context, ime, strip::title, ::closeMenu).apply { visibility = GONE }
         addView(menu, LayoutParams(-1, keys.menuHeight))
-        status(SpeechPhase.Idle, context.getString(if (compact) R.string.keyboard_hint_hardware else R.string.keyboard_hint_hold))
+        status(SpeechPhase.Idle, if (compact) ime.feedback.hardwareShortcut.hint(context)
+            else context.getString(R.string.keyboard_hint_hold))
     }
 
     /** Whether these keys are still the size Settings asks for: a new height needs a new view. */
-    fun sized(height: KeyboardHeight) = size.height == height
+    fun sized(share: Float) = size.share == share
     fun colored(color: KeyColor) = paints.color == color
 
     override fun showPage(page: KeyboardPage) {

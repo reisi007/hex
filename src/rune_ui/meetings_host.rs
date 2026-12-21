@@ -44,7 +44,9 @@ impl LocalMeetings {
             MeetingRequest::Import(path) => {
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 {
-                    crate::meeting::runtime::request(Controller::Import(path))
+                    crate::meeting::runtime::request(Controller::Import(
+                        crate::meeting::import_request::ImportRequest::file(path),
+                    ))
                 }
                 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                 {

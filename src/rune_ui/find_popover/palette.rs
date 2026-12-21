@@ -41,7 +41,7 @@ fn panel(ui: &Ui, p: Paint, width: f32, max_h: f32) -> El {
         .label(tr("Find a setting or lab"))
         .leading_icon(p.k.glyph.search)
         .width(None)
-        .height(SEARCH_H)
+        .height(tune!(p, palette_h, SEARCH_H))
         .auto_complete(rune::AutoComplete::List)
         .active_descendant(selected.map(row_key))
         .on_edit(|ui: &mut Ui| &mut ui.find.field)
@@ -172,15 +172,7 @@ fn result_row(p: Paint, hit: &Entry, typed: &str, lit: bool, at: usize) -> El {
         Link::Lab(_) => (&labs::LABS_ICON, "nav-labs"),
         Link::Setting(pane, ..) | Link::Pane(pane) => (pane.icon(), pane.key()),
     };
-    // Labs › New settings window: each result leads with its pane's tile,
-    // as the sidebar's items do.
-    let lead = if p.rows_v2 {
-        sidebar_v2::tile(p, key, glyph)
-    } else {
-        icon(glyph, METRICS.icon)
-            .color(if lit { c.icon_accent } else { c.icon_muted })
-            .a11y_hidden()
-    };
+    let lead = sidebar_v2::tile(p, key, glyph);
     let detail = hit.detail();
     let spans = rank::highlights(hit.title, typed)
         .into_iter()

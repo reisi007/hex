@@ -88,6 +88,22 @@ pub(crate) fn recording_path(folder: &Path) -> PathBuf {
     free_path_as(folder, Stamp::now(), "Hex Recording", "mp4")
 }
 
+/// The friendly name of a private temporary movie, as the user sees it when
+/// its file URL is pasted.
+pub(crate) fn recording_name(at: Stamp) -> String {
+    name_as("Hex Recording", "mp4", at, 1)
+}
+
+/// The friendly name of a private temporary still in its encoded format.
+pub(crate) fn still_name(bytes: &[u8], at: Stamp) -> String {
+    name_as(
+        "Hex Screenshot",
+        if is_jpeg(bytes) { "jpg" } else { "png" },
+        at,
+        1,
+    )
+}
+
 fn free_path_as(folder: &Path, at: Stamp, stem: &str, extension: &str) -> PathBuf {
     (1..)
         .map(|copy| folder.join(name_as(stem, extension, at, copy)))
@@ -222,6 +238,154 @@ fn write_image(mut file: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Owner-only (0600) permissions for private files. A no-op where Unix
+/// permission bits do not exist.
+pub(crate) fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Creates a new private file with `bytes`, never replacing an existing one.
+/// Stills carry Quick Look's screenshot flag; movies are written by their
+/// producer and restricted with [`restrict_to_owner`].
+pub(crate) fn write_private(path: &Path, bytes: &[u8], screenshot: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    restrict_to_owner(path)?;
+    if screenshot {
+        write_image(file, bytes)
+    } else {
+        let mut file = file;
+        file.write_all(bytes)
+    }
+}
+
+/// Copies a movie to a fresh recording export without overwriting another
+/// export, using a hidden sibling that is published atomically. The source
+/// may be a private temporary; the export is the user's file and is never
+/// deleted by temporary cleanup.
+pub(crate) fn copy_recording(folder: &Path, source: &Path) -> anyhow::Result<PathBuf> {
+    use std::io::ErrorKind;
+    std::fs::create_dir_all(folder)?;
+    let (partial, file) = recording_partial(folder)?;
+    drop(file);
+    let written = (|| -> anyhow::Result<PathBuf> {
+        std::fs::copy(source, &partial)?;
+        let at = Stamp::now();
+        for copy in 1.. {
+            let path = folder.join(name_as("Hex Recording", "mp4", at, copy));
+            match publish_unique(&partial, &path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        unreachable!()
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
+/// Writes one recording straight into `folder` through a hidden owner-only
+/// partial sibling, then publishes it atomically under `name` without
+/// replacing an existing export. `write` receives the partial path and its
+/// value is returned beside the final path.
+pub(crate) fn stage_recording<T, F>(
+    folder: &Path,
+    name: &str,
+    write: F,
+) -> anyhow::Result<(PathBuf, T)>
+where
+    F: FnOnce(&Path) -> anyhow::Result<T>,
+{
+    use std::io::ErrorKind;
+    std::fs::create_dir_all(folder)?;
+    let (partial, file) = recording_partial(folder)?;
+    drop(file);
+    let written = (|| -> anyhow::Result<(PathBuf, T)> {
+        let value = write(&partial)?;
+        // Writers such as AVAssetWriter replace the partial file, losing the
+        // initial mode; re-tighten it before publication.
+        restrict_to_owner(&partial)?;
+        for copy in 1.. {
+            let path = folder.join(recording_copy_name(name, copy));
+            match publish_unique(&partial, &path) {
+                Ok(()) => return Ok((path, value)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        unreachable!()
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
+/// An exclusive hidden partial file in `folder`, owner-only while it holds a
+/// recording in progress. Removing it on failure is the caller's job.
+fn recording_partial(folder: &Path) -> anyhow::Result<(PathBuf, std::fs::File)> {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = folder.join(format!(".hex-rec-{}-{n}.partial", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => {
+                if let Err(error) = restrict_to_owner(&path) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error.into());
+                }
+                return Ok((path, file));
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// The `copy`-th free recording export name for `name`: unchanged for the
+/// first, then ` (2)`, ` (3)`… before its extension.
+fn recording_copy_name(name: &str, copy: u32) -> String {
+    if copy <= 1 {
+        return name.to_owned();
+    }
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(name);
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("mp4");
+    format!("{stem} ({copy}).{extension}")
+}
+
 /// Publish under a fresh name in the image's own format.
 pub(crate) fn write(folder: &Path, bytes: &[u8]) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
@@ -259,7 +423,7 @@ fn write_at(folder: &Path, bytes: &[u8], at: Stamp, extension: &str) -> anyhow::
         // barrier. The history writer owns its own durable index separately.
         for copy in 1.. {
             let path = folder.join(name_as("Hex Screenshot", extension, at, copy));
-            match publish(&partial, &path) {
+            match publish_unique(&partial, &path) {
                 Ok(()) => return Ok(path),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error.into()),
@@ -267,16 +431,17 @@ fn write_at(folder: &Path, bytes: &[u8], at: Stamp, extension: &str) -> anyhow::
         }
         unreachable!()
     })();
-    if written.is_err()
-        && let Err(error) = std::fs::remove_file(&partial)
-    {
-        tracing::warn!(%error, "could not remove screenshot staging file");
+    if written.is_err() && std::fs::remove_file(&partial).is_err() {
+        tracing::warn!(
+            code = "staging_remove_failed",
+            "could not remove screenshot staging file"
+        );
     }
     written
 }
 
 /// macOS's no-replace rename also works on destinations without hard links.
-fn publish(partial: &Path, path: &Path) -> std::io::Result<()> {
+fn publish_unique(partial: &Path, path: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let partial = std::ffi::CString::new(partial.as_os_str().as_bytes())?;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
@@ -354,20 +519,21 @@ pub(super) fn copy_to(
 
 /// A saved capture on the clipboard, as a card's ⌘C puts it: a shot's
 /// picture, as the JPEG or PNG its file holds, and its file, or a
-/// recording's file alone.
+/// recording's file alone. A private temporary stays alive while the
+/// clipboard references it, including manual card copies.
 pub(crate) fn copy_saved(path: &Path, recording: bool) -> anyhow::Result<()> {
-    if recording {
-        return copy_file(path);
+    let result = if recording {
+        scrawl_capture::handoff::copy_file_to_clipboard(path)
+    } else {
+        copy(&std::fs::read(path)?, Some(path))
+    };
+    if result.is_ok() {
+        crate::screenshots::artifact::retain_copied_temp(path);
     }
-    copy(&std::fs::read(path)?, Some(path))
+    result
 }
 
-/// Just `path` on the clipboard, so a paste into Finder or a chat gets the
-/// file. The capture crate's, so a written Annotate capture copies the same
-/// way (Labs › Copy a capture as one file).
-fn copy_file(path: &Path) -> anyhow::Result<()> {
-    scrawl_capture::handoff::copy_file_to_clipboard(path)
-}
+pub(crate) use scrawl_capture::handoff::copy_file_to_pasteboard as copy_file_to;
 
 /// Moves `path` to the Trash, as Finder does.
 pub(crate) fn trash(path: &Path) -> anyhow::Result<()> {
@@ -483,8 +649,8 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("hex-jpeg-still-{}", std::process::id()));
         let [width, height] = [16, 4];
         let mut rgba = [255, 0, 0, 255].repeat(width as usize * height as usize);
-        for pixel in rgba.chunks_exact_mut(4).skip(8) {
-            pixel.copy_from_slice(&[0, 0, 0, 0]);
+        for pixel in rgba.as_chunks_mut::<4>().0.iter_mut().skip(8) {
+            *pixel = [0, 0, 0, 0];
         }
         let image = capture_core::Image {
             width,
@@ -545,6 +711,80 @@ mod tests {
             std::fs::read(&path).unwrap(),
             encode(1, 1, &image.rgba, 1.0).unwrap()
         );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn staging_a_recording_writes_one_owner_only_partial_and_never_overwrites() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder =
+            std::env::temp_dir().join(format!("hex-stage-recording-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let name = "Hex Recording 2026-11-04 at 14.03.22.mp4";
+        let first = stage_recording(&folder, name, |path| {
+            assert_eq!(path.parent(), Some(folder.as_path()));
+            assert!(
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .ends_with(".partial")
+            );
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            std::fs::write(path, b"first")?;
+            Ok(7)
+        })
+        .unwrap();
+        assert_eq!(first.0, folder.join(name));
+        assert_eq!(first.1, 7);
+        assert_eq!(std::fs::read(&first.0).unwrap(), b"first");
+        let second = stage_recording(&folder, name, |path| {
+            std::fs::write(path, b"second")?;
+            Ok(9)
+        })
+        .unwrap();
+        assert_eq!(
+            second.0.file_name().unwrap().to_string_lossy(),
+            "Hex Recording 2026-11-04 at 14.03.22 (2).mp4"
+        );
+        assert_eq!(std::fs::read(&first.0).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second.0).unwrap(), b"second");
+        let error = stage_recording::<(), _>(&folder, name, |path| {
+            std::fs::write(path, b"partial")?;
+            anyhow::bail!("synthetic write failure")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("synthetic write failure"));
+        assert_eq!(
+            std::fs::read_dir(&folder).unwrap().count(),
+            2,
+            "failed staging cleans its partial and leaves earlier exports"
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_recreated_recording_partial_is_owner_only_once_published() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder =
+            std::env::temp_dir().join(format!("hex-stage-recreated-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let name = "Hex Recording 2026-11-04 at 14.03.22.mp4";
+        let (path, ()) = stage_recording(&folder, name, |path| {
+            // AVAssetWriter removes and recreates its output, losing 0600.
+            std::fs::remove_file(path)?;
+            std::fs::write(path, b"muxed")?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644))?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"muxed");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

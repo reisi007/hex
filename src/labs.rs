@@ -167,6 +167,10 @@ static UNLOAD_IDLE_MINUTES: AtomicU64 = AtomicU64::new(15);
 /// `Feature::KeepMicrophoneOpen` in [`BANK`]: 0 turns it off.
 static MICROPHONE_LINGER_SECONDS: AtomicU64 = AtomicU64::new(0);
 
+/// How many dictations keep their audio under Labs › Keep recordings,
+/// paired with `Feature::KeepRecordings` in [`BANK`]: 0 has no count limit.
+static DICTATION_AUDIO_MAX_COUNT: AtomicU64 = AtomicU64::new(0);
+
 /// Labs › HUD height's gap in points above the Dock, paired with
 /// `Feature::HudHeight` in [`BANK`].
 static HUD_BOTTOM_GAP: AtomicU64 = AtomicU64::new(HUD_BOTTOM_GAP_DEFAULT as u64);
@@ -359,6 +363,10 @@ fn store_all(settings: &LabsSettings) {
     UNLOAD_IDLE_MINUTES.store(unload_idle_minutes(settings), Ordering::Release);
     MICROPHONE_LINGER_SECONDS.store(linger_seconds(settings), Ordering::Release);
     HUD_BOTTOM_GAP.store(hud_gap_points(settings), Ordering::Release);
+    DICTATION_AUDIO_MAX_COUNT.store(
+        settings.dictation_audio_max_count.map_or(0, u64::from),
+        Ordering::Release,
+    );
     CAPS_LOCK_SLOW_BLINK.store(
         settings.caps_lock_light == CapsLockLight::SlowBlink && reaches(Feature::CapsLockDictation),
         Ordering::Release,
@@ -474,6 +482,7 @@ pub fn log_launch() {
         screen_vocabulary = crate::app_settings::screen_vocabulary(),
         learn_from_corrections = crate::app_settings::learn_from_corrections(),
         cursor_context = cursor_context(),
+        screen_recording = screen_recording(),
         copy_dictation_audio = copy_dictation_audio(),
         hold_through_keys = hold_through_keys(),
         "labs"
@@ -516,6 +525,9 @@ mod tests {
             "meeting-indicator-display",
             "calendar-select-all",
             "paste-last-picker",
+            "new-settings-window",
+            "sidebar-search",
+            "settings-rows",
         ] {
             let error = resolve(name, |_| true).unwrap_err().to_string();
             assert!(error.contains("graduated"), "{name}: {error}");
@@ -1203,6 +1215,7 @@ mod tests {
             opencode_in_wsl: true,
             typed_text: true,
             live_text: true,
+            screen_recording: true,
             ..LabsSettings::default()
         };
         let bank = encode(&labs);
@@ -1216,6 +1229,7 @@ mod tests {
             cfg!(target_os = "windows")
         );
         assert_eq!(bank.is_on(Feature::TypedText), cfg!(target_os = "linux"));
+        assert_eq!(bank.is_on(Feature::ScreenRecording), cfg!(hex_capture));
     }
 
     #[test]
@@ -1346,7 +1360,10 @@ mod tests {
 
         for key in [
             "screenshots.hotkey",
-            "screenshots.record_hotkey",
+            "screenshots.area_hotkey",
+            "screenshots.window_hotkey",
+            "screenshots.screen_hotkey",
+            "screenshots.history_hotkey",
             "screenshots.text_hotkey",
             "screenshots.folder",
             "screenshots.format",
@@ -1358,6 +1375,23 @@ mod tests {
             "screenshots.window_shadow",
             "screenshots.copy_only",
             "screenshots.image_1x",
+            "screenshots.history_enabled",
+            "screenshots.history_days",
+            "screenshots.cursor_info",
+            "screenshots.hide_desktop_icons",
+            "screenshots.toolbar_position",
+            "screenshots.stack_corner",
+            "screenshots.save_file",
+            "screenshots.copy_file",
+            "screenshots.quick_access",
+            "screenshots.auto_close",
+            "screenshots.confirm_delete",
+            "screenshots.destination",
+        ] {
+            assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));
+        }
+        for key in [
+            "screenshots.record_hotkey",
             "screenshots.scale_to_1x",
             "screenshots.max_resolution",
             "screenshots.frame_rate",
@@ -1368,9 +1402,45 @@ mod tests {
             "screenshots.record_kind",
             "screenshots.record_microphone",
             "screenshots.record_system_audio",
+            "screenshots.record_save_file",
+            "screenshots.record_quick_access",
+            "screenshots.record_copy_file",
+            "screenshots.record_open_editor",
         ] {
-            assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));
+            assert_eq!(
+                Feature::for_settings_key(key),
+                Some(Feature::ScreenRecording)
+            );
         }
+    }
+
+    #[test]
+    fn screen_recording_is_independent_of_screenshots_and_annotate() {
+        let feature = Feature::ScreenRecording;
+        assert_eq!(feature.name(), "screen-recording");
+        assert_eq!(feature.settings_key(), "labs.screen_recording");
+        assert_eq!(feature.group(), Group::Annotate);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(hex_capture));
+        assert_eq!(feature.added(), 20261215);
+        assert_eq!(
+            feature.extra_settings_keys().len(),
+            15,
+            "recording keys belong to the independent Recording Lab"
+        );
+
+        let base = LabsSettings::default();
+        apply(&LabsSettings {
+            screen_recording: true,
+            screenshots: false,
+            ..base.clone()
+        });
+        assert_eq!(screen_recording(), cfg!(hex_capture));
+        assert!(!screenshots());
+        apply(&base);
+        assert!(!screen_recording());
     }
 
     #[test]
@@ -1396,5 +1466,56 @@ mod tests {
             "the saved switch is untouched"
         );
         assert!(settings.labs.screenshot_auto_close);
+    }
+
+    #[test]
+    fn local_ocr_is_a_dictation_lab_on_every_os_off_by_default() {
+        let feature = Feature::LocalOcr;
+        assert_eq!(feature.name(), "local-ocr");
+        assert_eq!(feature.settings_key(), "labs.local_ocr");
+        assert_eq!(feature.title(), "Read text from screen");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert_eq!(feature.added(), 20261218);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(Feature::from_name("local-ocr"), Some(feature));
+        assert_eq!(Feature::for_settings_key("labs.local_ocr"), Some(feature));
+        assert!(!local_ocr());
+    }
+
+    #[test]
+    fn keyboard_shortcuts_is_opt_in_and_ignored_in_stable_builds() {
+        let feature = Feature::KeyboardShortcuts;
+        let mut settings = AppSettings::default();
+        assert!(!feature.on(&settings));
+        feature.set(&mut settings, true);
+        assert!(feature.saved_on(&settings));
+        let _stable = crate::dev_build::pretend_stable();
+        assert!(!feature.saved_on(&settings));
+        assert!(!encode(&settings.labs).is_on(feature));
+        assert!(resolve("keyboard-shortcuts", Feature::shipped).is_err());
+        assert!(feature.on(&settings));
+    }
+
+    #[test]
+    fn the_labs_lock_holds_keyboard_shortcuts_off_and_keeps_its_switch_saved() {
+        let feature = Feature::KeyboardShortcuts;
+        let policy = crate::policy::Policy::default().with(crate::policy::Lock::Labs);
+        assert_eq!(policy.labs_lock(feature), Some(crate::policy::Lock::Labs));
+        assert_eq!(
+            policy.setting_lock("labs.keyboard_shortcuts"),
+            Some(crate::policy::Lock::Labs)
+        );
+        let mut saved = AppSettings::default();
+        saved.labs.keyboard_shortcuts = true;
+        assert!(!feature.enabled_under(&saved, policy));
+        let mut loaded = saved.clone();
+        policy.enforce(&mut loaded);
+        assert!(!loaded.labs.keyboard_shortcuts);
+        let mut written = loaded.clone();
+        policy.keep_saved(&mut written, &saved);
+        assert!(written.labs.keyboard_shortcuts);
     }
 }
