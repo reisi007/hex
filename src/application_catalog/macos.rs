@@ -17,6 +17,9 @@ pub(super) fn applications() -> Vec<InstalledApplication> {
     for root in application_roots() {
         collect_applications(&root, &mut paths, &mut seen);
     }
+    for path in extra_applications() {
+        push_application(Path::new(path), &mut paths, &mut seen);
+    }
     paths
         .into_iter()
         .filter_map(|path| metadata(&path).ok())
@@ -44,6 +47,13 @@ pub(super) fn metadata(path: &Path) -> Result<InstalledApplication> {
             path: path.to_owned(),
         })
     })
+}
+
+/// Real applications that live outside [`application_roots`]: Finder sits
+/// directly in CoreServices, not in its Applications folder, so the picker
+/// would never offer it otherwise.
+fn extra_applications() -> &'static [&'static str] {
+    &["/System/Library/CoreServices/Finder.app"]
 }
 
 fn application_roots() -> Vec<PathBuf> {
@@ -77,13 +87,19 @@ fn collect_applications(directory: &Path, output: &mut Vec<PathBuf>, seen: &mut 
             continue;
         }
         if path.extension().and_then(|extension| extension.to_str()) == Some("app") {
-            let identity = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if seen.insert(identity) {
-                output.push(path);
-            }
+            push_application(&path, output, seen);
         } else {
             collect_applications(&path, output, seen);
         }
+    }
+}
+
+/// Adds `path` once: bundles reached by more than one root (or by a symlink)
+/// share their canonical identity.
+fn push_application(path: &Path, output: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
+    let identity = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    if seen.insert(identity) {
+        output.push(path.to_owned());
     }
 }
 
@@ -97,5 +113,17 @@ mod tests {
 
         assert_eq!(finder.name, "Finder");
         assert_eq!(finder.bundle_id.as_deref(), Some("com.apple.finder"));
+    }
+
+    #[test]
+    fn finder_is_offered_by_the_catalog() {
+        let applications = applications();
+
+        assert!(
+            applications
+                .iter()
+                .any(|application| application.bundle_id.as_deref() == Some("com.apple.finder")),
+            "Finder must appear in the application picker"
+        );
     }
 }
