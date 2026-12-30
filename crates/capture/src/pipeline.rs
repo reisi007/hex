@@ -41,7 +41,7 @@ pub fn make_bundle_id() -> String {
 
 /// Matches full-resolution decoded frames back to selected keyframes by timestamp (within 250ms),
 /// so a single frame decode failure only leaves that one keyframe at candidate resolution.
-fn merge_full_keyframes(
+pub(crate) fn merge_full_keyframes(
     selected: Vec<(model::Keyframe, RgbaFrame)>,
     full: Vec<RgbaFrame>,
 ) -> (Vec<(model::Keyframe, RgbaFrame)>, usize) {
@@ -552,7 +552,17 @@ pub fn finalize_clip_bundle(
         && let Ok(wav_bytes) = audio.wav_bytes_16k()
         && !wav_bytes.is_empty()
     {
-        let _ = crate::routing::undo::write_private(&wav_path, &wav_bytes);
+        if let Err(error) =
+            crate::routing::undo::write_private(&wav_path, &wav_bytes).with_context(|| {
+                format!(
+                    "could not write the capture's audio to {}",
+                    wav_path.display()
+                )
+            })
+        {
+            let _ = movie.and_then(capture::Movie::wait);
+            return Err(error);
+        }
     }
     let recorded_audio = settle_streamed_audio(bundle_dir, recorded_audio, &wav_path)?;
     let has_wav = wav_path.exists();
@@ -677,10 +687,11 @@ pub fn finalize_capture_bundle_for_config(
     let stop_ms = activity.stop_ms;
     let capture::ScreenRecording {
         frames,
-        video: movie,
+        video,
         duration_ms,
         no_screen,
     } = recording;
+    let mut movie = video;
     // A capture that streamed its samples to a partial file already has the
     // audio: encoding an empty recording here would replace it with a 44-byte
     // one. `settle_streamed_audio` publishes it after the journal is written.
@@ -690,8 +701,23 @@ pub fn finalize_capture_bundle_for_config(
         && !wav_bytes.is_empty()
     {
         let wav_path = bundle_dir.join("audio.wav");
-        let _ = std::fs::create_dir_all(bundle_dir);
-        let _ = crate::routing::undo::write_private(&wav_path, &wav_bytes);
+        if let Err(error) = std::fs::create_dir_all(bundle_dir)
+            .with_context(|| format!("could not create {}", bundle_dir.display()))
+        {
+            let _ = movie.and_then(capture::Movie::wait);
+            return Err(error);
+        }
+        if let Err(error) =
+            crate::routing::undo::write_private(&wav_path, &wav_bytes).with_context(|| {
+                format!(
+                    "could not write the capture's audio to {}",
+                    wav_path.display()
+                )
+            })
+        {
+            let _ = movie.and_then(capture::Movie::wait);
+            return Err(error);
+        }
     }
     let wav_path = bundle_dir.join("audio.wav");
     let recorded_audio = settle_streamed_audio(bundle_dir, recorded_audio, &wav_path)?;
@@ -703,15 +729,42 @@ pub fn finalize_capture_bundle_for_config(
         })
         .flatten();
     let agent_context = engine_cfg.map(|cfg| cfg.experiment(handoff::AGENT_CONTEXT));
+    let wants_context =
+        transcriber.is_some_and(|transcriber| transcriber.wants_annotation_context());
     let mut finished = None;
+    let mut context_predecoded = Vec::new();
+    let annotation_context = if wants_context {
+        finished = movie.take().and_then(capture::Movie::wait);
+        let rendered = crate::annotated_context::render(
+            &frames,
+            &strokes,
+            &events,
+            &flags,
+            &target,
+            duration_ms,
+            crop_settings.as_ref(),
+            &activity,
+            finished
+                .as_ref()
+                .map(|(path, offset_ms)| (path.as_path(), *offset_ms)),
+        );
+        context_predecoded = rendered.predecoded;
+        Some(transcribe::AnnotationContext {
+            duration_ms,
+            frames: rendered.frames,
+        })
+    } else {
+        None
+    };
     let ((transcript, transcribe_ms), (predecoded, prepared)) = std::thread::scope(|scope| {
         let transcribe_handle = scope.spawn(|| {
             let t0 = std::time::Instant::now();
             let tr = match transcriber {
-                Some(transcriber) => transcribe::transcribe_with(
+                Some(transcriber) => transcribe::transcribe_with_context(
                     has_wav.then_some(wav_path.as_path()),
                     recorded_audio.as_ref(),
                     transcriber,
+                    annotation_context.as_ref(),
                 ),
                 None => transcribe::transcribe(
                     has_wav.then_some(wav_path.as_path()),
@@ -721,8 +774,12 @@ pub fn finalize_capture_bundle_for_config(
             (tr, t0.elapsed().as_millis() as u64)
         });
         // Only what reads the movie waits for it to finish.
-        finished = movie.and_then(capture::Movie::wait);
-        let pre = if let Some((ref movie, video_offset_ms)) = finished
+        if finished.is_none() {
+            finished = movie.take().and_then(capture::Movie::wait);
+        }
+        let pre = if wants_context {
+            (std::mem::take(&mut context_predecoded), None)
+        } else if let Some((ref movie, video_offset_ms)) = finished
             && !frames.is_empty()
         {
             let mut preview_marks = marks_of(&strokes);
@@ -1958,5 +2015,68 @@ mod tests {
         assert_eq!((words[0].t0, words[0].t1), (300, 600));
         assert!(!bundle_dir.exists(), "a removed bundle stays removed");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn memory_backed_audio_write_failure_fails_bundle_finalization() {
+        let root = std::env::temp_dir().join(make_bundle_id());
+        let bundle_dir = root.join("clip.scrawl");
+        std::fs::create_dir_all(bundle_dir.join("audio.wav")).unwrap();
+        let movie = root.join("recording.mp4");
+        std::fs::write(&movie, b"movie").unwrap();
+        let audio = RecordedAudio::new(vec![0.25; 1_600], 16_000, 0, Vec::new());
+
+        let recording = capture::ScreenRecording {
+            frames: Vec::new(),
+            video: Some(capture::Movie::written(movie.clone(), 0)),
+            duration_ms: 1_000,
+            no_screen: None,
+        };
+        let clip = match finalize_clip_bundle(
+            &bundle_dir,
+            display(),
+            recording,
+            Some(audio.clone()),
+            None,
+            None,
+        ) {
+            Ok(_) => panic!("clip finalization must not drop memory-backed audio"),
+            Err(error) => error,
+        };
+        assert!(
+            clip.to_string()
+                .contains("could not write the capture's audio"),
+            "unexpected error: {clip:#}"
+        );
+
+        let recording = capture::ScreenRecording {
+            frames: Vec::new(),
+            video: Some(capture::Movie::written(movie, 0)),
+            duration_ms: 1_000,
+            no_screen: None,
+        };
+        let capture = match finalize_capture_bundle_for_config(
+            &bundle_dir,
+            display(),
+            recording,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some(audio),
+            None,
+            windows::ActivityLog::default(),
+            None,
+            None,
+        ) {
+            Ok(_) => panic!("capture finalization must not drop memory-backed audio"),
+            Err(error) => error,
+        };
+        assert!(
+            capture
+                .to_string()
+                .contains("could not write the capture's audio"),
+            "unexpected error: {capture:#}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -25,6 +25,8 @@ pub(crate) mod menus;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) mod options;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
+mod placement;
+#[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) mod selection;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) mod setup;
@@ -55,7 +57,7 @@ pub(crate) fn enabled() -> bool {
     }
     gate(
         true,
-        crate::labs::screenshots(),
+        crate::labs::capture(),
         crate::app_settings::screen_recording_on(),
     )
 }

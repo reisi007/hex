@@ -356,8 +356,9 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         .flatten();
     // A file that only awaits its pinned check is here, and macOS runs it as
     // it is: setup is not what an upgrade needs to reopen, but a missing
-    // permission still is.
-    let setup_ready = crate::desktop::onboarding::launch_ready(&settings.transcription);
+    // permission still is. Remote dictation runs no local model, so setup is ready
+    // without one; the microphone and Accessibility still gate it.
+    let setup_ready = runtime::launch_ready(&settings);
     crate::desktop::onboarding::recheck_after_identity_change(&mut settings, setup_ready);
     let onboarding_completed = crate::desktop::onboarding::completion_recorded();
     let history = match crate::history::History::open_default(settings.history_retention) {
@@ -494,22 +495,16 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
                 indicator.clone(),
             )
         })?;
-    // A closed window is only ordered out, and AppKit keeps it on the Space
-    // it was last shown on: reopening it from the menu bar would switch back
-    // to that Space. Bring it to the active Space instead.
-    let native = rune::MacWindowOptions::default()
-        .collection_behavior(objc2_app_kit::NSWindowCollectionBehavior::MoveToActiveSpace.0);
-    let mut app = crate::rune_ui::app(Default::default())
-        .args(Vec::new())
-        .accessory()
-        .macos_window(native);
     // The first-run tour opens centred at one size; a tiling window manager
     // would otherwise stretch it to half the screen.
     // Local layout tuning needs to cross the inspector's docking threshold
     // even when the isolated development profile hasn't finished the tour.
-    if !onboarding_completed && !cfg!(hex_live_knobs) {
-        app = app.window_options(crate::rune_ui::fixed_window());
-    }
+    let fixed = !onboarding_completed && !cfg!(hex_live_knobs);
+    let app = crate::rune_ui::app(Default::default())
+        .args(Vec::new())
+        .accessory();
+    // Size limits, then the AppKit policy: the first would reset the second.
+    let mut app = window::window_policy(app, fixed);
     let window = app.handle();
     let _ = WINDOW.set(window.clone());
     // The status item is created inside the loop; Hex can't run without a
@@ -959,6 +954,7 @@ impl Pump {
                     &published.preparation,
                 );
             }
+            crate::macos_rune::status_item::update_console(&published.settings);
             crate::macos_rune::status_item::update_paste_last(&published.settings);
             crate::macos_rune::status_item::update_software(&published.update_status);
             crate::macos_rune::status_item::update_pause();
@@ -1001,6 +997,10 @@ impl Pump {
             if let Some(published) = &self.last_published {
                 crate::macos_rune::status_item::update_annotate(&published.settings);
                 crate::macos_rune::status_item::update_capture_menu(&published.settings);
+                // Signing in or out and the Remote dictation card's model change
+                // saved settings without the local model menu, so the row
+                // follows the file while the menu is open.
+                crate::macos_rune::status_item::update_console(&published.settings);
             }
             self.open_menu_at = now + MEETING_MENU_REFRESH;
         }
@@ -1050,6 +1050,11 @@ impl Pump {
             }
             StatusItemAction::SelectModel(model) => {
                 let _ = self.runtime.send(Request::SelectInstalledModel(model));
+            }
+            // The remote row opens Settings/Models; it never switches the
+            // backend on its own.
+            StatusItemAction::SelectConsoleModel => {
+                show(&self.window, Destination::RemoteDictation);
             }
             StatusItemAction::CancelModelPreparation => {
                 let _ = self.runtime.send(Request::CancelModel);
@@ -1170,8 +1175,7 @@ impl Pump {
             StatusItemAction::OpenMeetings => show(&self.window, Destination::Meetings(None)),
             StatusItemAction::ViewCaptureHistory => {
                 #[cfg(hex_capture)]
-                let open_overlay = crate::dev_build::is_dev_build()
-                    && crate::labs::screenshots()
+                let open_overlay = crate::labs::capture()
                     && crate::app_settings::screenshot_settings().history_enabled;
                 #[cfg(not(hex_capture))]
                 let open_overlay = false;

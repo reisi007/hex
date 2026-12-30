@@ -8,7 +8,7 @@ use crate::screenshots::save;
 const MAX_STILL_BYTES: u64 = 256 * 1024 * 1024;
 
 fn history_on() -> bool {
-    crate::labs::screenshots() && crate::app_settings::screenshot_settings().history_enabled
+    crate::labs::capture() && crate::app_settings::screenshot_settings().history_enabled
 }
 
 fn read_still(shot: &Shot) -> Option<Vec<u8>> {
@@ -71,7 +71,7 @@ impl Action {
                     return Some(tr("Screenshot history is off"));
                 }
                 crate::meeting::reveal(&live.original);
-                Some(tr("Reveal"))
+                None
             }
             Self::EditRecording => {
                 if !live.is_recording() {

@@ -46,7 +46,7 @@ use browser_probe::{
 
 #[cfg(test)]
 use calendar_sync::calendar_snooze;
-use calendar_sync::{calendar_context, calendar_start, snooze_calendar_call};
+use calendar_sync::{calendar_context, calendar_start, open_call, snooze_calendar_call};
 
 pub(crate) enum ControllerCommand {
     Record(MeetingCandidate, Option<OfferId>),
@@ -603,8 +603,8 @@ fn handle_command(
         }
         ControllerCommand::RecordMeeting { meeting, join } => {
             reminders.scheduler.answered(&meeting.occurrence());
-            if join && let Some(link) = &meeting.link {
-                crate::calendar::open_link(&link.url);
+            if join {
+                open_call(&meeting);
             }
             snooze_calendar_call(detector, &meeting);
             if recording.is_some() {
@@ -627,17 +627,13 @@ fn handle_command(
         }
         ControllerCommand::JoinMeeting(meeting) => {
             reminders.scheduler.answered(&meeting.occurrence());
-            if let Some(link) = &meeting.link {
-                crate::calendar::open_link(&link.url);
-            }
+            open_call(&meeting);
         }
         ControllerCommand::JoinFromMenu(meeting) => {
             if let Some(occurrence) = reminders.scheduler.joined_elsewhere(&meeting) {
                 let _ = events.send(ControllerEvent::ReminderWithdrawn { occurrence });
             }
-            if let Some(link) = &meeting.link {
-                crate::calendar::open_link(&link.url);
-            }
+            open_call(&meeting);
         }
         ControllerCommand::DismissReminder(meeting) => {
             reminders.scheduler.answered(&meeting.occurrence());
@@ -2258,6 +2254,36 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_s_tabs_are_queried_by_its_canonical_id() {
+        use std::sync::Mutex;
+        static QUERIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn recorded(bundle_id: &str) -> Result<ContextSnapshot> {
+            QUERIED.lock().unwrap().push(bundle_id.to_string());
+            Ok(banshee_tab())
+        }
+        // Windows names the browser holding the microphone by its executable.
+        let chrome = ActiveMicrophoneApplication {
+            pid: 3,
+            bundle_id: "chrome.exe".into(),
+            name: "Google Chrome".into(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut watch = BrowserWatch::new(recorded);
+        while watch.context(Some(&chrome), |_| false) == ContextSnapshot::default() {
+            assert!(Instant::now() < deadline, "the tab query never answered");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut watch = BrowserWatch::new(recorded);
+        while watch.recording_context(&chrome) == ContextSnapshot::default() {
+            assert!(Instant::now() < deadline, "the tab query never answered");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let queried = QUERIED.lock().unwrap();
+        assert!(!queried.is_empty());
+        assert!(queried.iter().all(|bundle| bundle == "com.google.Chrome"));
+    }
+
+    #[test]
     fn a_reset_drops_the_answer_in_flight_without_starting_a_second_query() {
         use std::sync::atomic::AtomicUsize;
         static QUERIES: AtomicUsize = AtomicUsize::new(0);
@@ -2450,6 +2476,7 @@ mod tests {
             end_ms: (start_minute + minutes) * MINUTE,
             attendees: vec!["Ana Ruiz".into()],
             link: None,
+            account: None,
         }
     }
 
@@ -2507,6 +2534,7 @@ mod tests {
             end_ms: now + 25 * MINUTE,
             attendees: vec!["Ana Ruiz".into()],
             link: None,
+            account: None,
         }
     }
 

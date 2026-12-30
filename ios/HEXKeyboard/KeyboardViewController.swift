@@ -506,6 +506,9 @@ final class KeyboardViewController: UIInputViewController {
             settings: [
                 TypingLogField("autocorrect", .bool(kbSettings.autocorrect)),
                 TypingLogField("spatialAutocorrect", .bool(kbSettings.spatialAutocorrect)),
+                TypingLogField("liveWords", .bool(kbSettings.liveWords)),
+                TypingLogField("barTools", .bool(kbSettings.barTools)),
+                TypingLogField("deleteSlider", .bool(kbSettings.deleteSlider)),
                 TypingLogField("swipeTyping", .bool(kbSettings.swipeTyping)),
                 TypingLogField("emoji", .bool(kbSettings.emojiKey)),
                 TypingLogField("emojiSuggestions", .bool(kbSettings.emojiSuggestions)),

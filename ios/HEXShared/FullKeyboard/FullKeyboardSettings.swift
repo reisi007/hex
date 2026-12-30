@@ -73,6 +73,13 @@ struct FullKeyboardSettings {
     static let commaPeriodKeysLaunchArgument = "--experiment-comma-period-keys"
     /// Simulator scenes pass `--experiment-no-comma-key` for Settings › Labs › No comma key.
     static let noCommaKeyLaunchArgument = "--experiment-no-comma-key"
+    /// Simulator scenes pass `--experiment-bar-tools` for Settings › Labs › Tools in the bar.
+    static let barToolsLaunchArgument = "--experiment-bar-tools"
+    /// Simulator scenes pass `--experiment-delete-slider` for Settings › Labs › Delete slider.
+    static let deleteSliderLaunchArgument = "--experiment-delete-slider"
+    /// Simulator scenes pass `--experiment-live-words` for Settings › Labs › Words fix
+    /// themselves as you type.
+    static let liveWordsLaunchArgument = "--experiment-live-words"
     /// Simulator scenes pass `--experiment-period-punctuation` for Settings › Labs ›
     /// Punctuation on the period key.
     static let periodPunctuationLaunchArgument = "--experiment-period-punctuation"
@@ -125,6 +132,9 @@ struct FullKeyboardSettings {
         static let dvorakPunctuation = "experiments.dvorakPunctuation"
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
         static let noCommaKey = "experiments.noCommaKey"
+        static let barTools = "experiments.barTools"
+        static let deleteSlider = "experiments.deleteSlider"
+        static let liveWords = "experiments.liveWords"
         static let periodPunctuation = "experiments.periodPunctuation"
         static let emojiFavourites = "experiments.emojiFavourites"
         static let holdSpaceDictates = "experiments.holdSpaceDictates"
@@ -456,6 +466,31 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.noCommaKey) }
     }
 
+    /// Settings › Labs › Tools in the bar (off by default): an arrow at the bar's end away from the
+    /// Hex key opens clipboard, style, translation, undo, hide keyboard and settings over the
+    /// suggestions (`StripToolsView`). Stored as `experiments.barTools`.
+    var barTools: Bool {
+        get { defaults?.bool(forKey: Key.barTools) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.barTools) }
+    }
+
+    /// Settings › Labs › Delete slider (off by default): held and slid left, delete's row turns into
+    /// a ruler and the strip crosses out the words it takes (`DeleteSliderView`). Stored as
+    /// `experiments.deleteSlider`.
+    var deleteSlider: Bool {
+        get { defaults?.bool(forKey: Key.deleteSlider) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.deleteSlider) }
+    }
+
+    /// Settings › Labs › Words fix themselves as you type: the word being typed is read again
+    /// as a whole after every letter, so a slip corrects itself before space
+    /// (`FullKeyboardEngine+LiveWords`). Off by default; it reads taps with Spatial autocorrect's
+    /// model, so it does nothing without it. Stored as `experiments.liveWords`.
+    var liveWords: Bool {
+        get { defaults?.bool(forKey: Key.liveWords) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.liveWords) }
+    }
+
     /// Settings › Labs › Punctuation on the period key (off by default): a held period on the
     /// letters page offers `?` and `!` beside its own and `…`, as SwiftKey's does, where
     /// Android's period already holds both. Off, it offers `.` and `…` as before. Stored as
@@ -552,6 +587,7 @@ struct FullKeyboardSettings {
     /// `--join-unfolded-keyboard on|off` for the joined keyboard on the Duo unfolded,
     /// `--experiment-dvorak-punctuation` for the Dvorak punctuation keys,
     /// `--experiment-comma-period-keys` for the comma and period keys,
+    /// `--experiment-bar-tools` for the tools in the bar,
     /// `--experiment-quick-accents` for the quick accents,
     /// `--experiment-row-one-numbers` for the numbers on the iPhone's row 1, and
     /// `--experiment-smart-context` for Smart context autocorrect.
@@ -581,6 +617,15 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.noCommaKeyLaunchArgument) {
             noCommaKey = true
+        }
+        if arguments.contains(Self.barToolsLaunchArgument) {
+            barTools = true
+        }
+        if arguments.contains(Self.deleteSliderLaunchArgument) {
+            deleteSlider = true
+        }
+        if arguments.contains(Self.liveWordsLaunchArgument) {
+            liveWords = true
         }
         if arguments.contains(Self.periodPunctuationLaunchArgument) {
             periodPunctuation = true

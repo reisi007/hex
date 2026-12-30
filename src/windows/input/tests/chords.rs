@@ -443,3 +443,131 @@ fn a_blacklisted_start_passes_untouched_but_a_finish_still_fires() {
         "the finishing press fires while recording"
     );
 }
+
+/// Labs › Share shortcut passes Dictate without processing's key on to the
+/// app like the main shortcut's, so a Discord Push to Mute on the same chord
+/// still fires, and an Alt chord's release is left to the app with it
+/// (#4527). Sharing off, the key stays Hex's and Alt's release is masked.
+#[test]
+fn a_shared_shortcut_passes_dictate_without_processing_on() {
+    let _state = state_lock();
+    let space = u16::try_from(virtual_key("space").unwrap()).unwrap();
+    for (modifier, share) in [
+        (VK_LCONTROL, true),
+        (VK_LCONTROL, false),
+        (VK_LMENU, true),
+        (VK_LMENU, false),
+    ] {
+        let alt = modifier == VK_LMENU;
+        let raw = WindowsHotkey {
+            control: (!alt).then_some(ModifierSide::Either),
+            alt: alt.then_some(ModifierSide::Either),
+            key: Some("space".into()),
+            ..WindowsHotkey::default()
+        };
+        let main = WindowsHotkey {
+            shift: Some(ModifierSide::Either),
+            ..raw.clone()
+        };
+        let (mut state, events) = callback_state_value(main, share);
+        state.raw = Some(raw);
+        state.raw_trigger_vk = Some(u32::from(space));
+        *CALLBACK_STATE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(state);
+        let mut rig = Rig {
+            keys: Keys::default(),
+            events,
+            at: 1_000,
+        };
+        let key = if share {
+            Disposition::Pass
+        } else {
+            Disposition::Suppress
+        };
+        // Held without its event, which would warm the HUD's GPU.
+        rig.keys.set(modifier, true);
+        assert_eq!(rig.down(space), key, "{modifier:#x} shared: {share}");
+        assert_eq!(rig.next(), Some(HotkeyAction::Start));
+        assert_eq!(rig.up(space), key, "{modifier:#x} shared: {share}");
+        assert_eq!(rig.next(), Some(HotkeyAction::Finish));
+        let release = if alt && !share {
+            Disposition::Mask
+        } else {
+            Disposition::Pass
+        };
+        assert_eq!(rig.up(modifier), release, "{modifier:#x} shared: {share}");
+    }
+}
+
+// Each secondary flavour has the same start-only blacklist gate and sharing
+// semantics; a release must still finish a capture begun before the app changed.
+#[test]
+fn secondary_shortcuts_obey_blacklist_without_interrupting_a_capture() {
+    use crate::dictation::DictationFlavour;
+
+    let _state = state_lock();
+    let space = u16::try_from(virtual_key("space").unwrap()).unwrap();
+    for flavour in [
+        DictationFlavour::Raw,
+        DictationFlavour::TerminalPaste,
+        DictationFlavour::Second,
+    ] {
+        let binding = WindowsHotkey {
+            control: Some(ModifierSide::Either),
+            alt: None,
+            key: Some("space".into()),
+            ..WindowsHotkey::default()
+        };
+        let main = WindowsHotkey {
+            shift: Some(ModifierSide::Either),
+            ..binding.clone()
+        };
+        let (mut state, events) = callback_state_value(main, true);
+        match flavour {
+            DictationFlavour::Raw => {
+                state.raw = Some(binding);
+                state.raw_trigger_vk = Some(u32::from(space));
+            }
+            DictationFlavour::TerminalPaste => {
+                state.terminal_paste = Some(binding);
+                state.terminal_paste_trigger_vk = Some(u32::from(space));
+            }
+            DictationFlavour::Second => {
+                state.second = Some(binding);
+                state.second_trigger_vk = Some(u32::from(space));
+            }
+            DictationFlavour::Normal => unreachable!(),
+        }
+        *CALLBACK_STATE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(state);
+        let mut rig = Rig {
+            keys: Keys::default(),
+            events,
+            at: 1_000,
+        };
+        rig.keys.set(VK_LCONTROL, true);
+        crate::app_blacklist::set_blacklisted_for_test(true);
+        let blocked = rig.down(space);
+        let blocked_start = rig.next();
+        let blocked_release = rig.up(space);
+        let after_block = rig.next();
+        crate::app_blacklist::set_blacklisted_for_test(false);
+        let allowed = rig.down(space);
+        let started = rig.next();
+        crate::app_blacklist::set_blacklisted_for_test(true);
+        let released = rig.up(space);
+        let finished = rig.next();
+        crate::app_blacklist::set_blacklisted_for_test(false);
+
+        assert_eq!(blocked, Disposition::Pass);
+        assert_eq!(blocked_start, None);
+        assert_eq!(blocked_release, Disposition::Pass);
+        assert_eq!(after_block, None);
+        assert_eq!(allowed, Disposition::Pass);
+        assert_eq!(started, Some(HotkeyAction::Start));
+        assert_eq!(released, Disposition::Pass);
+        assert_eq!(finished, Some(HotkeyAction::Finish));
+    }
+}

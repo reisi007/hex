@@ -45,8 +45,11 @@ internal object SpokenText {
         if (trimmed.isEmpty()) return ""
         val english = code(language) == "en"
         if (style == Style.Verbatim) return collapse(trimmed)
+        // Greek asks with ";": the Greek question mark U+037E is the same mark (its canonical form), so it is written as
+        // the one the keys type and every rule below reads.
+        val marked = if (code(language) == "el") trimmed.replace('\u037E', ';') else trimmed
         // Lists first, so "dash … dash …" stays a list and "comma, new line" keeps its comma.
-        val stripped = stripFillers(trimmed, fillers(language))
+        val stripped = stripFillers(marked, fillers(language), greek = code(language) == "el")
         val listed = if (lists) SpokenLists.format(stripped, language) else stripped
         val cleaned = if (punctuation) SpokenPunctuation.format(listed, language) else listed
         return when (style) {
@@ -67,12 +70,20 @@ internal object SpokenText {
         // Turkish "ııı", "eee", "ımm", "hımm" and "hmm", but never "e", "ee" or the numeral II: case-sensitive, since
         // ignoring case would read I as ı and i alike. A sentence's capital may lead.
         "tr" -> "(?-i:[ıI]ı+|[eE]ee+|[ıI]mm+|[hH]ımm+|[hH]mm*)"
+        // Indonesian "eee", "emm" and "hmm", but never "e" or "eh", which are interjections ("eh, kamu di mana?").
+        "id" -> indonesianSounds
+        // Greek "εεε", "εμ", "μμ" and "χμ", but never "ε" alone, an interjection ("ε, τι λες;").
+        "el" -> "ε{2,}μ*|ε+μ+|μ{2,}|χμ+"
         else -> null
     }
 
-    private fun stripFillers(text: String, fillers: String?): String {
+    const val indonesianSounds = "e{3,}|e+m{2,}|hm{2,}"
+
+    /** [greek]: Greek's question mark ";" may follow a hesitation too ("εεε;"). */
+    private fun stripFillers(text: String, fillers: String?, greek: Boolean = false): String {
         if (fillers == null) return collapse(text)
-        return collapse(text.replace(Regex("(?iu)(?:^|(?<=[\\s,]))(?:$fillers)(?=[\\s,.!?]|$),?\\s*"), " "))
+        val after = if (greek) "[\\s,.!?;]" else "[\\s,.!?]"
+        return collapse(text.replace(Regex("(?iu)(?:^|(?<=[\\s,]))(?:$fillers)(?=$after|$),?\\s*"), " "))
     }
 
     private fun collapse(text: String) =
@@ -127,6 +138,10 @@ internal object SpokenText {
         return i + 1 == chars.length || chars[i + 1].isWhitespace()
     }
 
+    /** Greek's question mark ";" ending a sentence: followed by a space or the end, as "." is. */
+    private fun endsGreekQuestion(chars: CharSequence, i: Int) =
+        chars[i] == ';' && (i + 1 == chars.length || chars[i + 1].isWhitespace())
+
     private fun ideographic(c: Char) = c.code in 0x4E00..0x9FFF || c.code in 0x3400..0x4DBF ||
         c.code in 0x3040..0x30FF || c.code in 0xF900..0xFAFF
 
@@ -179,6 +194,8 @@ internal object SpokenText {
         val chars = text.toCharArray()
         var next = true
         var ended = false
+        // Greek's ";" is its question mark, so the word after it starts a sentence too.
+        val enders = if (code(language) == "el") ".!?;" else ".!?"
         for (i in chars.indices) {
             val c = chars[i]
             when {
@@ -187,7 +204,7 @@ internal object SpokenText {
                     next = false
                 }
                 c == '\n' -> { next = true; ended = false }
-                c in ".!?" -> { ended = true; next = false }
+                c in enders -> { ended = true; next = false }
                 c.isWhitespace() -> if (ended) { next = true; ended = false }
                 c in "\"”’')]" && ended -> {}
                 c !in "\"“(¿¡" -> { next = false; ended = false }
@@ -215,7 +232,8 @@ internal object SpokenText {
         if (english) message = droppingInterjectionCommas(message)
         message = lowercasingSentenceStarts(message, language)
         if (english) message = recasingI(message, "I", "i")
-        val sentences = message.indices.count { endsSentence(message, it) }
+        val greek = code(language) == "el"
+        val sentences = message.indices.count { endsSentence(message, it) || (greek && endsGreekQuestion(message, it)) }
         if ('\n' !in message && sentences <= 3 && message.lastOrNull().let { it == '.' || it == '。' })
             message = message.dropLast(1)
         return message.trim()
@@ -234,6 +252,7 @@ internal object SpokenText {
     }
 
     private fun lowercasingSentenceStarts(text: String, language: String?): String {
+        val greek = code(language) == "el"
         val chars = text.toCharArray()
         var atStart = true
         var i = 0
@@ -254,7 +273,7 @@ internal object SpokenText {
                 i = end
                 continue
             }
-            if (c == '\n' || endsSentence(text, i)) atStart = true
+            if (c == '\n' || endsSentence(text, i) || (greek && endsGreekQuestion(text, i))) atStart = true
             else if (!c.isWhitespace() && c !in "\"“'‘(¿¡”’)]") atStart = false
             i++
         }
@@ -391,6 +410,8 @@ internal object SpokenText {
     fun continuing(text: String, before: String?, language: String?,
                    isWord: (String) -> Boolean = { commonWord(it, language) }): String {
         if (startsSentence(before) || code(language) in setOf("de", "lb")) return text
+        // Greek asks with ";" (or U+037E, the same mark), so a dictation after a question starts a sentence.
+        if (code(language) == "el" && endsWithGreekQuestion(before)) return text
         return continuingSentence(text, isWord, language)
     }
 
@@ -432,11 +453,28 @@ internal object SpokenText {
         "hu" to ("a abban akkor aki ami amikor az azt azért be csak de egy el ez ezt ha hogy hol hogyan igen is itt jó ki kell köszönöm meg mert még mi miért mint most már nagyon nem nincs ott sem szia te ti vagy van volt én és ő ők").split(' ').toSet(),
         "tr" to ("acaba ama ancak artık aslında az bana bazen bazı belki ben beni benim bile bir biraz biz bize bizi bizim bu buna bunu bunun burada çok çünkü da daha de değil diye en evet gibi göre hayır hem hemen hep hepsi her hiç için ile ise işte kadar ki kim mi mı mu mü nasıl ne neden nerede o olan olarak oldu olur ona onu onun orada sana sen seni senin siz size sizi sizin sonra şey şimdi şu tamam teşekkürler ve veya ya yani yine yok zaten").split(' ').toSet(),
         "sv" to ("att av alla alltid aldrig andra bara både blev blir bra då de dem den denna deras dessa det detta dig du där efter eller en er ett faktiskt fler från för hans har henne hennes hon honom hur här i igen inte jag ju kan kanske med men mig mindre mot mycket måste när ni nu någon något och också om oss på redan sedan sig sin sina sitt ska skulle som så till under upp ut vad var vara varför vem vi vid vilken vilket väl än ännu är över").split(' ').toSet(),
+        // Indonesian, leaving out words that are also names ("Ada", "Indah") and "Anda", which Indonesian spelling
+        // always capitalises, mid-sentence too.
+        "id" to ("adalah agar akan aku apa apakah atau bagaimana bahwa banyak baru begitu belum benar bisa buat bukan " +
+            "dalam dan dari dengan deh di dia dong enggak gak harus hanya ini itu jadi jangan jika juga kalau kami kamu kapan " +
+            "karena kasih kenapa ke kita kok lagi lebih mau mereka masih mungkin nanti nggak oke pada para saja sama sangat " +
+            "saya sedang sekarang semua siapa sih sudah supaya tapi terima tetapi tidak tolong udah untuk yang ya").split(' ').toSet(),
+        // Greek, leaving out words that are also names. Mid-sentence, Greek writes all of these in small letters.
+        "el" to ("αλλά αν από αυτά αυτές αυτή αυτό αυτοί αυτός γιατί για δεν είμαι είναι είσαι εγώ εδώ εκεί εμείς " +
+            "ένα ενώ εσείς εσύ ευχαριστώ έχει έχεις έχουμε έχω η ή ήταν θα και κάτι με μας μετά μη μην μια μία μου να ναι " +
+            "ο οι όμως όταν όχι πάρα πιο πολύ που πού πως πώς σας σε σου στα στη στην στις στο στον στους τα τη την της " +
+            "τι τίποτα το τον τότε του τους τώρα των ως").split(' ').toSet(),
         "nl" to ("aan als bij dan dat de die dit door een en er het hij hem hun ik in is je jij kan maar me met mijn naar niet nog nu of om ook op te toch tot u uit van voor wat we wij wel zal ze zij zijn").split(' ').toSet(),
         "no" to ("alle at av bare da de del dem den denne der det dette du eller en er et etter for fordi fra går ha han " +
             "har hun hva hvis hvor i igjen ikke inn ja jeg kan kanskje med men mer meg min nei når og også om opp på så " +
             "seg skal som til takk uten var vi vil være å").split(' ').toSet(),
     ).let { it + ("nb" to it.getValue("no")) + ("nn" to it.getValue("no")) }
+
+    /** Whether [before] ends with Greek's question mark, closing quotes or brackets after it and spaces aside. */
+    private fun endsWithGreekQuestion(before: String?): Boolean {
+        val last = before?.lastOrNull { !it.isWhitespace() && it !in "\"”’')]»" } ?: return false
+        return last == ';' || last == '\u037E'
+    }
 
     /** Whether text before the cursor leaves the next words at a sentence start: none (or only
      * spaces), a line break, or a sentence's mark (closing quotes or brackets after it count too). */

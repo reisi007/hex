@@ -10,7 +10,7 @@ use super::image_layer::read_macos_clipboard_image;
 use super::image_layer::{
     CASCADE_PT, Corner, DecodedImage, HANDLE_REACH_PT, IMAGE_EXTENSIONS, ImageDrag, ImageMark,
     build_image_mark_with_cache, decode_image_bytes, decode_image_file, hit_corner, initial_rect,
-    is_image_path, move_rect, resize_rect, viewport_point,
+    initial_rect_in, is_image_path, move_rect, resize_rect, viewport_point,
 };
 use super::marks::{self, Mark, Rect, Tool};
 use super::stack::{self, Hit};
@@ -47,28 +47,6 @@ impl Editor {
             Mark::Image(img) if img.id == id => Some(img),
             _ => None,
         })
-    }
-
-    /// Marks and image layers share unified creation-order stacking via `stack::hit`.
-    /// Selected ink resize handles remain UI chrome checked ahead of stack bodies.
-    fn hits_selected_ink_handle(&self, at: [f32; 2], scale: f32) -> bool {
-        if !self.v11() {
-            return false;
-        }
-        let Some(index) = self.selected_index() else {
-            return false;
-        };
-        let Some(Mark::Ink(ink)) = self.marks.get(index) else {
-            return false;
-        };
-        if !matches!(ink.tool, Tool::Box | Tool::Redact | Tool::Spotlight) {
-            return false;
-        }
-        let [left, top, right, bottom] = ink.bounds(scale);
-        let reach = marks::CROP_HANDLE_REACH_PT * scale;
-        [[left, top], [right, top], [right, bottom], [left, bottom]]
-            .into_iter()
-            .any(|[x, y]| (x - at[0]).hypot(y - at[1]) <= reach)
     }
 
     /// Abandon an image-layer move or resize without recording history,
@@ -129,13 +107,14 @@ impl Editor {
                 _ => None,
             })
             .collect();
-        let rect = initial_rect(
-            canvas,
-            [decoded.width, decoded.height],
-            drop_at,
-            &existing,
-            scale,
-        );
+        let source = [decoded.width, decoded.height];
+        let rect = if drop_at.is_none()
+            && let Some(crop) = self.crop
+        {
+            initial_rect_in(crop, source, None, &existing, scale)
+        } else {
+            initial_rect(canvas, source, drop_at, &existing, scale)
+        };
         self.next_image_id += 1;
         let id = self.next_image_id;
         let mark = build_image_mark_with_cache(id, rect, decoded, self.image_cache())?;
@@ -208,6 +187,10 @@ impl Editor {
                     self.close_note(true);
                 }
                 self.close_format();
+                if let Some(side) = self.draft_text_width_handle(clamped, scale, fit) {
+                    self.begin_draft_text_width(side, clamped);
+                    return;
+                }
                 self.finish_typing();
 
                 // The drawing/selection behavior follows the chosen tool, not
@@ -233,6 +216,10 @@ impl Editor {
                         });
                         return;
                     }
+                }
+                if let Some((index, side)) = self.text_width_handle(clamped, scale, fit) {
+                    self.begin_text_width(index, side, clamped, scale);
+                    return;
                 }
                 if self.hits_selected_ink_handle(clamped, scale) {
                     self.draw_tool(phase, clamped);
