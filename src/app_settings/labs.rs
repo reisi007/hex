@@ -241,6 +241,8 @@ pub struct LabsSettings {
     pub terminal_paste_shortcut: bool,
     /// A paste gets a leading space when the character before the cursor wants one (macOS, issue 632).
     pub smart_spacing: bool,
+    /// A pasted dictation ends with one space (issue 4930).
+    pub space_after_dictation: bool,
     /// Spoken symbol words ("comma", "hashtag", "underscore") become characters joined to their words (issue 678).
     pub spoken_symbols: bool,
     /// The Local transcription picker offers a sort and a "Supports the saved language" toggle (issue 645).
@@ -546,6 +548,14 @@ pub struct LabsSettings {
     /// ink as the pointer moves over the recorded area, without a click
     /// (macOS; Labs › Draw with Shift alone).
     pub recording_shift_ink: bool,
+    /// Redact in the screenshot editor starts with the style and strength
+    /// last chosen, kept in `screenshots.redaction_style` and
+    /// `screenshots.redaction_strength` (macOS; Labs › Remember redaction
+    /// style).
+    pub remember_redaction: bool,
+    /// The screenshot editor offers a tool that places numbered markers
+    /// (macOS; Labs › Numbered step markers).
+    pub step_markers: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -841,6 +851,7 @@ impl Default for LabsSettings {
             shortcut_picks_mode: false,
             terminal_paste_shortcut: false,
             smart_spacing: false,
+            space_after_dictation: false,
             spoken_symbols: false,
             picker_sort_filter: false,
             sided_modifier_chords: false,
@@ -912,6 +923,8 @@ impl Default for LabsSettings {
             annotate_repeat_send: false,
             annotate_arrow_suggestions: false,
             recording_shift_ink: false,
+            remember_redaction: false,
+            step_markers: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,

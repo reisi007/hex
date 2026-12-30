@@ -83,6 +83,9 @@ impl Feature {
                 "Another dictation shortcut that always pastes with Ctrl+Shift+V (terminal_paste_hotkey)"
             }
             Self::SmartSpacing => "Add a space before a dictation pasted right after a word",
+            Self::SpaceAfterDictation => {
+                "Add a space after each pasted dictation, except one YOLO mode sends or one that ends with your signature. History keeps the text without it"
+            }
             Self::SpokenSymbols => {
                 "Turn spoken \"comma\", \"colon\", \"hashtag\", \"underscore\", and similar words into symbols joined to their words"
             }
@@ -305,6 +308,12 @@ impl Feature {
             }
             Self::RecordingShiftInk => {
                 "With Screenshots on, holding Shift by itself during a screen recording draws short-lived ink wherever the pointer moves over the recorded area, as Annotate does, with no click needed. Releasing Shift ends the line, which fades shortly after. Shift with a click and drag and the Draw button work as before. Off, Shift ink needs a click and drag (macOS)"
+            }
+            Self::RememberRedaction => {
+                "With Capture on, Redact in the screenshot editor starts with the style and intensity you last chose there, for the next screenshot and after a restart (screenshots.redaction_style, screenshots.redaction_strength). It starts at Black Out until you choose another. Off, every screenshot starts at Black Out (macOS)"
+            }
+            Self::StepMarkers => {
+                "With Capture on, the screenshot editor gains a Step marker tool (N): each click places the next number in a filled circle, dragging a marker moves it, and deleting one renumbers the rest. Markers use the color and size controls, and First number sets where they start (macOS)"
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it; the menu still shows the elapsed time (macOS)"

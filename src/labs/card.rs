@@ -36,6 +36,7 @@ impl Feature {
             Self::SecondDictationShortcut => "Second dictation shortcut",
             Self::TerminalPasteShortcut => "Terminal paste shortcut",
             Self::SmartSpacing => "Smart spacing",
+            Self::SpaceAfterDictation => "Space after dictation",
             Self::SpokenSymbols => "Spoken symbols",
             Self::PickerSortFilter => "Sort and filter models",
             Self::SidedChords => "Left and right keys",
@@ -107,6 +108,8 @@ impl Feature {
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
             Self::RecordingShiftInk => "Draw with Shift alone",
+            Self::RememberRedaction => "Remember redaction style",
+            Self::StepMarkers => "Numbered step markers",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
             Self::LiquidGlassHud => "Liquid Glass HUD",
@@ -224,6 +227,9 @@ impl Feature {
                 "Another dictation shortcut that always pastes with Ctrl+Shift+V"
             }
             Self::SmartSpacing => "Add a space before a dictation pasted right after a word",
+            Self::SpaceAfterDictation => {
+                "Add a space after each pasted dictation, so whatever comes next starts apart from it"
+            }
             Self::SpokenSymbols => {
                 "Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words"
             }
@@ -447,6 +453,12 @@ impl Feature {
             }
             Self::RecordingShiftInk => {
                 "While recording the screen, hold Shift and move the pointer to draw quick ink, without clicking"
+            }
+            Self::RememberRedaction => {
+                "With Capture on, Redact in the screenshot editor starts with the style and intensity you last chose"
+            }
+            Self::StepMarkers => {
+                "Click a screenshot in the editor to place 1, 2, 3 in filled circles. Needs Capture."
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"

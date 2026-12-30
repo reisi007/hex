@@ -342,6 +342,12 @@ pub fn smart_spacing() -> bool {
     feature_on(Feature::SmartSpacing)
 }
 
+/// Labs › Space after dictation: a pasted dictation ends with one space
+/// (read as each paste commits).
+pub fn space_after_dictation() -> bool {
+    feature_on(Feature::SpaceAfterDictation)
+}
+
 /// The shortcut recorder keeps each modifier's side in a modifier-only
 /// chord of two or more keys (macOS; read as each recording starts).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -662,6 +668,21 @@ pub fn capture() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn recording_shift_ink() -> bool {
     capture() && feature_on(Feature::RecordingShiftInk)
+}
+
+/// Labs › Remember redaction style: Redact starts with the style and strength
+/// last chosen (macOS; read as the screenshot editor opens a still and as a
+/// choice is saved).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn remember_redaction() -> bool {
+    capture() && feature_on(Feature::RememberRedaction)
+}
+
+/// Labs › Numbered step markers: the screenshot editor offers the Step marker
+/// tool (macOS; read as the editor lists, picks, and polls its tools).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn step_markers() -> bool {
+    capture() && feature_on(Feature::StepMarkers)
 }
 
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
