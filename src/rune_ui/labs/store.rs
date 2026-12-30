@@ -387,6 +387,7 @@ fn group_tab_key(group: Group) -> &'static str {
         Group::Annotate => "labs-tab-annotate",
         Group::Shortcuts => "labs-tab-shortcuts",
         Group::Models => "labs-tab-models",
+        Group::Play => "labs-tab-play",
     }
 }
 
@@ -779,6 +780,13 @@ mod search_tests {
             on: false,
             locked: false,
             group: Group::Models,
+        }
+    }
+
+    #[test]
+    fn category_tab_keys_match_stable_group_ids() {
+        for group in Group::ALL {
+            assert_eq!(group_tab_key(group), format!("labs-tab-{}", group.id()));
         }
     }
 
