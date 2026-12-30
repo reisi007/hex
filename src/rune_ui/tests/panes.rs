@@ -1631,8 +1631,17 @@ fn release_notes_link_shows_only_for_a_published_build() {
             BuildKind::Local {
                 version: "3.4.0",
                 commit: None,
+                built_at: None,
             },
             "local",
+        ),
+        (
+            BuildKind::Local {
+                version: "3.4.0",
+                commit: None,
+                built_at: Some(LocalBuildTime::fixed(2026, 12, 15, 14, 32)),
+            },
+            "local with timestamp",
         ),
         (BuildKind::Test, "test"),
     ] {
