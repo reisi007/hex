@@ -343,6 +343,14 @@ struct ExperimentsSettingsPage: View {
 
         SettingsCard {
             SettingsToggleRow(
+                title: String(localized: "Tools in the bar"),
+                detail: String(localized: "An arrow above the keys opens clipboard, style, translation, undo and more"),
+                isOn: keyboardBinding(\.barTools)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Comma and period keys"),
                 detail: String(localized: "Comma and period beside the space bar"),
                 isOn: keyboardBinding(\.commaPeriodKeys)
@@ -479,6 +487,17 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Words fix themselves as you type"),
+                detail: spatialAutocorrectOn
+                    ? String(localized: "Reads the whole word from your taps, so a slip corrects itself before you press space")
+                    : String(localized: "Needs Spatial autocorrect"),
+                isOn: keyboardBinding(\.liveWords)
+            )
+            .disabled(!spatialAutocorrectOn)
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Adaptive touch"),
                 detail: String(localized: "Learns where you tap each key"),
                 isOn: toggleBinding(
@@ -550,6 +569,14 @@ struct ExperimentsSettingsPage: View {
                 title: String(localized: "Steadier key haptics"),
                 detail: String(localized: "A different way to play key taps. Try it if taps drop while you type fast."),
                 isOn: keyboardBinding(\.coreHapticsKeyTicks)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
+                title: String(localized: "Delete slider"),
+                detail: String(localized: "Hold delete and slide left to cross out words, or back to keep them"),
+                isOn: keyboardBinding(\.deleteSlider)
             )
 
             SettingsDivider()

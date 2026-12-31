@@ -4,7 +4,7 @@ use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 
-use rune::{AppHandle, Cx, El, el};
+use rune::{AppHandle, Cx, El, Tx, el};
 
 use super::effects::{self, Region};
 use super::image_layer;
@@ -87,7 +87,7 @@ fn decode_png(bytes: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>, f32)> {
         .filter(|dims| dims.unit == png::Unit::Meter)
         .map_or(1.0, |dims| dims.xppu as f32 * 0.0254 / 72.0)
         .round()
-        .max(1.0);
+        .clamp(1.0, 8.0);
     let mut buffer = vec![0; reader.output_buffer_size().unwrap_or(0)];
     let info = reader.next_frame(&mut buffer)?;
     buffer.truncate(info.buffer_size());
@@ -134,6 +134,73 @@ impl std::fmt::Display for MarksNotDrawn {
 }
 
 impl std::error::Error for MarksNotDrawn {}
+
+impl Editor {
+    /// Whether an export or save panel already has the editor busy.
+    pub(super) fn export_busy(&self) -> bool {
+        self.exporting.is_some() || self.export_in_flight
+    }
+
+    /// Clears the in-flight export bookkeeping.
+    pub(super) fn finish_export(&mut self) {
+        self.exporting = None;
+        self.export_in_flight = false;
+    }
+
+    /// Shows `note` only if the editor still shows the export's open shot.
+    pub(super) fn note_if(&mut self, generation: u64, note: String, tx: &mut Tx) {
+        if self.generation == generation {
+            self.note(note, tx);
+        }
+    }
+
+    /// Shows an export failure only if the editor still shows its shot.
+    pub(super) fn failed_if(&mut self, generation: u64, note: String, out: Out, tx: &mut Tx) {
+        if self.generation == generation {
+            self.failed(note, out, tx);
+        }
+    }
+}
+
+/// Clears a worker's export state if it unwinds before finishing.
+pub(super) struct ExportGuard {
+    app: Option<AppHandle<Editor>>,
+    generation: u64,
+    armed: bool,
+}
+
+impl ExportGuard {
+    pub(super) fn new(app: Option<AppHandle<Editor>>, generation: u64) -> Self {
+        Self {
+            app,
+            generation,
+            armed: true,
+        }
+    }
+
+    pub(super) fn done(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ExportGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(app) = self.app.take() else {
+            return;
+        };
+        let generation = self.generation;
+        app.update(move |s, tx| {
+            if s.generation != generation {
+                return;
+            }
+            s.finish_export();
+            tx.animated();
+        });
+    }
+}
 
 impl Export {
     /// Cropped pixels with marks rendered as in preview; fails with
@@ -957,6 +1024,24 @@ mod tests {
     }
 
     #[test]
+    fn an_extreme_png_density_clamps_the_shot_scale() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_pixel_dims(Some(png::PixelDimensions {
+            xppu: u32::MAX,
+            yppu: u32::MAX,
+            unit: png::Unit::Meter,
+        }));
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[255u8; 4]).unwrap();
+        writer.finish().unwrap();
+        let (_, _, scale) = decode_png(&bytes).unwrap();
+        assert_eq!(scale, 8.0);
+    }
+
+    #[test]
     fn the_shared_spotlight_dim_reaches_the_export() {
         let mut spotlight = Ink::new(Tool::Spotlight, [10.0, 10.0], Style::default());
         spotlight.points = vec![[10.0, 10.0], [30.0, 20.0]];
@@ -1205,6 +1290,27 @@ mod tests {
     }
 
     #[test]
+    fn a_step_marker_exports_as_a_filled_circle_with_its_number() {
+        if !gpu_available() {
+            return;
+        }
+        let style = Style {
+            color: [36, 119, 237],
+            size: 24,
+            ..Style::text()
+        };
+        let mut ink = Ink::new(Tool::Step, [30.0, 30.0], style);
+        ink.text = "1".into();
+        let rgba = solid_export([60, 60], [200, 200, 200, 255], vec![Mark::Ink(ink)], 0)
+            .render([0, 0, 60, 60])
+            .unwrap();
+        assert_eq!(pixel_at(&rgba, 60, 15, 30), [36, 119, 237, 255]);
+        assert_eq!(pixel_at(&rgba, 60, 13, 13), [200, 200, 200, 255]);
+        let white = (20..40).any(|y| pixel_at(&rgba, 60, 31, y) == [255, 255, 255, 255]);
+        assert!(white, "the number reads on the fill");
+    }
+
+    #[test]
     fn a_highlight_after_a_box_exports_over_the_box() {
         if !gpu_available() {
             return;
@@ -1288,7 +1394,7 @@ mod tests {
                 let first = render([255, 0, 0], hard, soft);
                 let second = render([0, 255, 0], hard, soft);
                 assert_eq!(first, second, "{hard:?} then {soft:?}");
-                assert!(first.chunks_exact(4).all(|pixel| pixel[3] == 255));
+                assert!(first.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
             }
         }
     }

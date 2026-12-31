@@ -13,8 +13,7 @@ impl Feature {
         matches!(self.audience(), Audience::Everyone)
             && !matches!(
                 self,
-                Self::Screenshots
-                    | Self::ScreenRecording
+                Self::Capture
                     | Self::AnnotateReplay
                     | Self::AnnotatePointerScreen
                     | Self::CopyCaptureZip
@@ -24,8 +23,9 @@ impl Feature {
                     | Self::AnnotateLastSession
                     | Self::AnnotateRepeatSend
                     | Self::AnnotateArrowSuggestions
-                    | Self::ScreenshotAutoClose
-                    | Self::UnifiedCapture
+                    | Self::RecordingShiftInk
+                    | Self::RememberRedaction
+                    | Self::StepMarkers
             )
     }
 
@@ -77,8 +77,9 @@ fn catalog_json() -> String {
             })
         })
         .collect();
-    let mut json = serde_json::to_string_pretty(&serde_json::json!({ "labs": labs }))
-        .expect("the catalog serializes");
+    let mut value = serde_json::json!({ "labs": labs });
+    crate::app_settings::sort_keys(&mut value);
+    let mut json = serde_json::to_string_pretty(&value).expect("the catalog serializes");
     json.push('\n');
     json
 }
@@ -132,8 +133,7 @@ mod tests {
             Feature::VoiceRemote,
             Feature::MeetingRadar,
             Feature::Translate,
-            Feature::Screenshots,
-            Feature::ScreenRecording,
+            Feature::Capture,
             Feature::AnnotateReplay,
             Feature::AnnotatePointerScreen,
             Feature::CopyCaptureZip,
@@ -143,8 +143,9 @@ mod tests {
             Feature::AnnotateLastSession,
             Feature::AnnotateRepeatSend,
             Feature::AnnotateArrowSuggestions,
-            Feature::ScreenshotAutoClose,
-            Feature::UnifiedCapture,
+            Feature::RecordingShiftInk,
+            Feature::RememberRedaction,
+            Feature::StepMarkers,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

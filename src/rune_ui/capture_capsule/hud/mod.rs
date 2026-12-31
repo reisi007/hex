@@ -15,6 +15,13 @@ pub(crate) mod icons;
 #[cfg(test)]
 mod golden_tests;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
+// The host entry points are wired only by the macOS capture bridge
+// (`screenshots::hud::bridge`); other OSes' test builds compile the views
+// and goldens above without it, leaving the bridge dead there.
+#[cfg_attr(
+    not(all(target_os = "macos", hex_capture)),
+    allow(dead_code, reason = "host bridge wired only on macOS capture builds")
+)]
 pub(crate) mod host;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) mod live;
@@ -24,6 +31,8 @@ pub(crate) mod live_view;
 pub(crate) mod menus;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) mod options;
+#[cfg(any(test, all(target_os = "macos", hex_capture)))]
+mod placement;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
 pub(crate) mod selection;
 #[cfg(any(test, all(target_os = "macos", hex_capture)))]
@@ -55,7 +64,7 @@ pub(crate) fn enabled() -> bool {
     }
     gate(
         true,
-        crate::labs::screenshots(),
+        crate::labs::capture(),
         crate::app_settings::screen_recording_on(),
     )
 }
@@ -87,7 +96,10 @@ mod tests {
     #[test]
     fn hud_is_never_enabled_off_a_macos_capture_build() {
         if !cfg!(all(target_os = "macos", hex_capture)) {
-            assert!(!PLATFORM_ELIGIBLE);
+            assert_eq!(
+                PLATFORM_ELIGIBLE,
+                cfg!(all(target_os = "macos", hex_capture))
+            );
             assert!(!enabled());
         }
     }

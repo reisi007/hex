@@ -570,6 +570,7 @@ fn contributed_options_are_labs_toggles_off_by_default() {
         "lab-signature",
         "lab-copy-only",
         "lab-return-to-app",
+        "lab-space-after-dictation",
         "lab-spoken-formatting",
         "lab-filler-words",
         "lab-clean-up",
@@ -636,6 +637,7 @@ fn contributed_options_are_labs_toggles_off_by_default() {
     assert!(rt.find("lab-keep-on-clipboard").is_some(), "every OS");
     assert!(rt.find("lab-signature").is_some(), "every OS");
     assert!(rt.find("lab-copy-only").is_some(), "macOS and Windows");
+    assert!(rt.find("lab-space-after-dictation").is_some(), "every OS");
     assert!(rt.find("lab-spoken-formatting").is_some(), "every OS");
     assert!(rt.find("lab-filler-words").is_some(), "every OS");
     assert!(rt.find("lab-clean-up").is_none(), "macOS only");
@@ -1631,8 +1633,17 @@ fn release_notes_link_shows_only_for_a_published_build() {
             BuildKind::Local {
                 version: "3.4.0",
                 commit: None,
+                built_at: None,
             },
             "local",
+        ),
+        (
+            BuildKind::Local {
+                version: "3.4.0",
+                commit: None,
+                built_at: Some(LocalBuildTime::fixed(2026, 12, 15, 14, 32)),
+            },
+            "local with timestamp",
         ),
         (BuildKind::Test, "test"),
     ] {
@@ -2097,6 +2108,38 @@ fn meetings_tags_back_to_back_edits_build_on_each_other() {
     tap(&mut rt, "meeting-remove-tag-0");
     assert_eq!(sent(&rt), tags(&["Acme", "Q3 plan"]));
     assert_eq!(asked(&rt).len(), 4);
+}
+
+/// Done keeps a typed tag, completed as Return completes it, and closes;
+/// with nothing new typed it only closes.
+#[test]
+fn meetings_tags_done_keeps_the_typed_tag() {
+    let tags = |list: &[&str]| list.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+    for (draft, saved) in [
+        ("daily", Some("daily")),
+        ("Des", Some("Design")),
+        ("  ", None),
+        ("kickoff", None),
+    ] {
+        let mut rt = runtime("meetings", true, PANE_SIZE);
+        rt.state.settings.labs.meeting_tags = true;
+        refresh(&mut rt);
+        tap(&mut rt, "meeting-edit-tags");
+        rt.state.meetings.tag_draft = TextEdit::new(draft);
+        refresh(&mut rt);
+        tap(&mut rt, "meeting-tags-done");
+        assert!(rt.state.meetings.tagging.is_none(), "{draft:?}");
+        let expected: Vec<PlatformRequest> = saved
+            .map(|tag| {
+                PlatformRequest::Meeting(MeetingRequest::SetTags {
+                    id: "preview-notes".into(),
+                    tags: tags(&["Anomaly Arcade", "Kickoff", tag]),
+                })
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(asked(&rt), expected, "{draft:?}");
+    }
 }
 
 /// Off, the pane draws no tags and ignores a saved filter.
@@ -2974,8 +3017,8 @@ fn hud_lab_tunes_dot_scope() {
 fn hud_lab_picks_dot_scope_processing_placement_and_level() {
     use crate::rune_hud::dot_scope::{Placement, Processing};
     let mut rt = runtime("mac-hud-lab", true, PANE_SIZE);
-    tap(&mut rt, "dot-processing/segments/segment2");
-    tap(&mut rt, "dot-placement/segments/segment2");
+    tap(&mut rt, "dot-processing-control/segment2");
+    tap(&mut rt, "dot-placement-control/segment2");
     tap(&mut rt, "dot-auto-level");
     tap(&mut rt, "dot-pretend-notch");
     let Some(PlatformRequest::TuneHud(lab)) = asked(&rt).last().cloned() else {
@@ -3000,6 +3043,7 @@ fn labs_lists_every_toggle_off_by_default() {
         "Meetings left the sidebar"
     );
     for hidden in [
+        "nav-annotate",
         "nav-capture",
         "nav-voice-filter",
         "nav-hud-lab",
@@ -3039,6 +3083,11 @@ fn labs_lists_every_toggle_off_by_default() {
     ] {
         assert!(rt.find(row).is_some(), "Labs lacks {row}");
         assert!(!on, "{row} is on");
+    }
+    #[cfg(hex_capture)]
+    {
+        assert!(rt.find("lab-capture").is_some(), "Labs lacks lab-capture");
+        assert!(!rt.state.settings.labs.capture, "lab-capture is on");
     }
     assert!(rt.find("lab-terminal-paste").is_none(), "Windows only");
 
@@ -3842,9 +3891,9 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     // inherits a note.
     crate::screenshots::clear_save_error();
 
-    // Stable keeps the folder controls inline on the Lab card.
+    // Stable keeps the folder controls on the Capture pane.
     let _stable = crate::dev_build::pretend_stable();
-    let mut rt = runtime("mac-labs-screenshots", true, (980.0, 4000.0));
+    let mut rt = runtime("mac-capture", true, (980.0, 4000.0));
     assert_eq!(rt.state.settings.screenshots.folder, None);
     let shown = element(&rt, "choose-screenshot-folder")
         .label
@@ -3856,7 +3905,7 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     let open_node = crate::rune_ui::accessibility_tests::node(&rt, "open-screenshot-folder");
     assert_eq!(open_node["role"], "button");
     assert_eq!(open_node["name"], "Open folder");
-    let card = element(&rt, "lab-card-screenshots").rect;
+    let card = element(&rt, "after-capture/card").rect;
     let chooser_rect = element(&rt, "choose-screenshot-folder").rect;
     let open_rect = element(&rt, "open-screenshot-folder").rect;
     assert_eq!(
@@ -3944,10 +3993,10 @@ fn open_screenshots_folder_creates_missing_folder_and_reports_errors() {
     let _ = std::fs::remove_dir_all(&root);
     let target = root.join("Pictures").join("Hex");
 
-    // Stable keeps the folder controls inline on the Lab card.
+    // Stable keeps the folder controls on the Capture pane.
     let _stable = crate::dev_build::pretend_stable();
-    let mut rt = runtime("mac-labs-screenshots", true, (860.0, 4000.0));
-    let card = element(&rt, "lab-card-screenshots").rect;
+    let mut rt = runtime("mac-capture", true, (860.0, 4000.0));
+    let card = element(&rt, "after-capture/card").rect;
     let open_rect = element(&rt, "open-screenshot-folder").rect;
     assert!(
         open_rect[0] + open_rect[2] <= card[0] + card[2],
@@ -3996,16 +4045,21 @@ fn labs_groups_follow_each_os() {
         (
             "windows-labs",
             &["terminal-paste", "app-blacklist"],
-            &["mouse-shortcuts", "microphone-key"],
+            &["mouse-shortcuts", "microphone-key", "meeting-import-cli"],
         ),
         (
             "linux-labs",
             &["section-key", "app-blacklist"],
-            &["terminal-paste", "microphone-key"],
+            &["terminal-paste", "microphone-key", "meeting-import-cli"],
         ),
         (
             "mac-labs",
-            &["section-key", "mouse-shortcuts", "microphone-key"],
+            &[
+                "section-key",
+                "mouse-shortcuts",
+                "microphone-key",
+                "meeting-import-cli",
+            ],
             &["terminal-paste"],
         ),
     ];
@@ -4018,17 +4072,19 @@ fn labs_groups_follow_each_os() {
             assert!(!grouped.contains(id), "{scene}: {id} appears twice");
         }
         let shown = |id: &str| grouped.iter().chain(&featured).any(|card| card == id);
-        assert_eq!(
-            shown(crate::labs::Feature::ScreenRecording.name()),
-            cfg!(hex_capture),
-            "{scene}: screen recording follows the capture build"
+        assert!(
+            !shown("screen-recording"),
+            "{scene}: screen recording graduated out of Labs"
         );
-        if scene != "mac-labs" {
-            assert!(
-                !shown(crate::labs::Feature::Screenshots.name()),
-                "{scene}: stills remain macOS-only"
-            );
-        }
+        assert!(
+            !shown("screenshots"),
+            "{scene}: screenshots graduated out of Labs"
+        );
+        assert_eq!(
+            shown(crate::labs::Feature::Capture.name()),
+            cfg!(hex_capture),
+            "{scene}: the Capture lab follows the capture build"
+        );
         for id in shows {
             assert!(shown(id), "{scene} shows {id}");
         }
@@ -4054,7 +4110,6 @@ fn labs_groups_follow_each_os() {
             rt.update(|ui, _| ui.lab_store.group = Some(crate::labs::Group::Annotate));
             settle(&mut rt);
             assert!(rt.find("group-annotate").is_some(), "{scene}");
-            assert!(rt.find("lab-card-screen-recording").is_some(), "{scene}");
             assert!(cards(&rt, "lab-featured-").is_empty(), "{scene}");
         }
     }

@@ -11,7 +11,9 @@
 //! A Screenshots recording opens here too, to trim ([`clip`]); its marks
 //! tools stay hidden.
 
+mod arrow;
 pub(crate) mod clip;
+mod copy_close;
 mod effects;
 mod export;
 pub(super) mod image_layer;
@@ -28,6 +30,7 @@ mod recording;
 mod render;
 mod shortcuts;
 mod stack;
+mod step;
 mod style;
 mod text;
 mod toolbar;
@@ -49,7 +52,7 @@ use rune::{AppHandle, Phase, Tx, WindowHandle};
 use rune::{Key, KeyEvent};
 
 use self::clip::Clip;
-use self::export::{Export, deliver, load_sessions};
+use self::export::{Export, ExportGuard, deliver, load_sessions};
 use self::marks::{Ink, Mark, Rect, Tool};
 use self::shortcuts::on_key;
 #[cfg(test)]
@@ -73,8 +76,8 @@ const PAD: f32 = space::S2;
 const GAP: f32 = space::S2;
 /// Wide enough for the toolbar whatever the shot.
 const MIN_W: f32 = 560.0;
-const TOOLS_H: f32 = 32.0;
-const OPTIONS_H: f32 = 30.0;
+const TOOLS_H: f32 = crate::rune_ui::controls::METRICS.row_h;
+const OPTIONS_H: f32 = crate::rune_ui::controls::METRICS.row_h_compact;
 /// Leave room for the widest tool set without resizing small shots on each pick.
 const MARKUP_W: f32 = 1088.0;
 const LEGACY_TOOLS: [Tool; 6] = [
@@ -187,6 +190,8 @@ pub(crate) struct Editor {
     /// A recording's export under way: the button pressed and the share
     /// done. Another waits until it's over.
     exporting: Option<(Pressed, f32)>,
+    /// An export is running, including one whose button shows no progress.
+    export_in_flight: bool,
     /// The macOS display ID the editor is currently pinned to.
     display_id: Option<u32>,
     /// The display's size in points.
@@ -198,6 +203,8 @@ pub(crate) struct Editor {
     tool: Tool,
     #[cfg(test)]
     v11_override: Option<bool>,
+    #[cfg(test)]
+    steps_override: bool,
     /// Last applied tool set, so a live Lab change can dismiss hidden fields.
     markup_active: bool,
     /// Keep the last idle canvas geometry while selection changes on pointer down.
@@ -324,7 +331,7 @@ impl Editor {
             self.v11_override.unwrap_or(true)
         }
         #[cfg(not(test))]
-        crate::labs::screenshots()
+        crate::labs::capture()
     }
 
     /// `shot` open on a display `screen` points large, as a still.
@@ -348,6 +355,8 @@ impl Editor {
         self.release_previous();
         #[cfg(test)]
         let v11_override = self.v11_override;
+        #[cfg(test)]
+        let steps_override = self.steps_override;
         let app = self.app.take();
         let window = self.window.take();
         let images = self.images.take();
@@ -356,6 +365,8 @@ impl Editor {
         *self = Self {
             #[cfg(test)]
             v11_override,
+            #[cfg(test)]
+            steps_override,
             shot: Some(shot),
             screen,
             on: true,
@@ -367,6 +378,11 @@ impl Editor {
             ..Self::default()
         };
         self.markup_active = self.v11();
+        if crate::labs::remember_redaction() {
+            let saved = crate::app_settings::screenshot_settings();
+            self.model
+                .restore_redaction(saved.redaction_style, saved.redaction_strength);
+        }
         self.tool = if self.markup_active {
             Tool::Arrow
         } else {
@@ -405,7 +421,7 @@ impl Editor {
             clip.player = Some(player);
             clip.live = true;
             #[cfg(target_os = "macos")]
-            if crate::labs::screenshots() && crate::app_settings::screen_recording_on() {
+            if crate::labs::capture() && crate::app_settings::screen_recording_on() {
                 self.start_recording_editor();
             }
         }
@@ -459,10 +475,18 @@ impl Editor {
         }
     }
 
-    /// Whether an export, save panel, or dictation the window must not cut
-    /// short is still running.
-    fn busy_closing(&self) -> bool {
-        self.listen != Listen::Idle || self.saving.is_some() || self.exporting.is_some()
+    fn finish_close(&mut self) {
+        self.leaving = None;
+        self.give_back();
+        self.shot = None;
+        self.pending_shot = None;
+        self.clip = None;
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        {
+            self.recording = None;
+        }
+        self.on = false;
+        self.finish_export();
     }
 
     fn keys(&self) {
@@ -486,6 +510,7 @@ impl Editor {
             || self.gesture.is_some()
             || self.image_drag.is_some()
             || (!self.v11() && !LEGACY_TOOLS.contains(&tool))
+            || (tool == Tool::Step && !self.steps())
         {
             return;
         }
@@ -566,9 +591,6 @@ impl Editor {
                 f64::from(ih),
             ];
             ANNOTATING_SELF.store(true, Ordering::Release);
-            if let Some(editor) = EDITOR.get() {
-                editor.window.set_exclude_from_capture(false);
-            }
             let win = EDITOR_WINDOW.load(Ordering::Acquire);
             if win != 0 {
                 crate::capture_host::allow_own_window_in_capture(Some(win));
@@ -700,7 +722,7 @@ impl Editor {
         self.finish_fields();
         self.send = None;
         tx.animated();
-        if !self.on || self.saving.is_some() || self.exporting.is_some() {
+        if !self.on || self.saving.is_some() || self.export_busy() {
             return;
         }
         if self.picture().is_none() {
@@ -810,6 +832,7 @@ impl Editor {
             self.note(tr_fill("Sending to {}…", &dest.name), tx);
         }
         let words = self.words.trim().to_owned();
+        let generation = self.generation;
         let app = self.app.clone();
         let cache = self.images.clone();
         let spawned = std::thread::Builder::new()
@@ -840,17 +863,17 @@ impl Editor {
                 match result {
                     Ok(()) => {
                         let note = match &out {
-                            Out::Copy => tr("Copied").to_owned(),
-                            Out::Save(path) => return saved(&app, path, None, false),
+                            Out::Copy => return app.update(move |s, tx| s.copied_if(generation, tx)),
+                            Out::Save(path) => return saved(&app, path, Some(generation), false),
                             Out::Send(dest) => tr_fill("Sent to {}", &dest.name),
                             Out::Preview => return,
                         };
-                        app.update(move |s, tx| s.note(note, tx));
+                        app.update(move |s, tx| s.note_if(generation, note, tx));
                     }
                     Err(error) => {
                         tracing::warn!(error = %format!("{error:#}"), "could not export the edited screenshot");
                         let note = export_failure(&error, &out);
-                        app.update(move |s, tx| s.failed(note, out, tx));
+                        app.update(move |s, tx| s.failed_if(generation, note, out, tx));
                     }
                 }
             });
@@ -869,7 +892,7 @@ impl Editor {
         let Some(clip) = &self.clip else {
             return;
         };
-        if self.exporting.is_some() {
+        if self.export_busy() {
             return;
         }
         let settings = crate::app_settings::screenshot_settings();
@@ -888,6 +911,9 @@ impl Editor {
         tx: &mut Tx,
         deliver: impl FnOnce(&Out, &mut dyn FnMut(f64)) -> anyhow::Result<()> + Send + 'static,
     ) {
+        if self.export_busy() {
+            return;
+        }
         let pressed = out.pressed();
         if progress {
             self.exporting = Some((pressed, 0.0));
@@ -895,11 +921,13 @@ impl Editor {
         } else if let Out::Send(dest) = &out {
             self.note(tr_fill("Sending to {}…", &dest.name), tx);
         }
+        self.export_in_flight = true;
         let app = self.app.clone();
         let generation = self.generation;
         let spawned = std::thread::Builder::new()
             .name("hex-recording-export".into())
             .spawn(move || {
+                let guard = ExportGuard::new(app.clone(), generation);
                 let mut shown = 0u8;
                 let mut progress = |share: f64| {
                     let percent = (share * 100.0).floor().clamp(0.0, 99.0) as u8;
@@ -920,6 +948,7 @@ impl Editor {
                     }
                 };
                 let result = deliver(&out, &mut progress);
+                guard.done();
                 let Some(app) = app else {
                     return;
                 };
@@ -954,7 +983,7 @@ impl Editor {
             });
         if let Err(error) = spawned {
             tracing::warn!(%error, "could not start a recording export");
-            self.exporting = None;
+            self.finish_export();
         }
     }
 
@@ -963,7 +992,7 @@ impl Editor {
     /// delivery has finished; Preview never closes, and legacy clips keep
     /// their notes and source-only save close rule.
     fn export_succeeded(&mut self, out: &Out, close_recording: bool, tx: &mut Tx) {
-        self.exporting = None;
+        self.finish_export();
         match out {
             Out::Save(path) => {
                 if close_recording || self.source() == Some(path.as_path()) {
@@ -981,7 +1010,7 @@ impl Editor {
     }
 
     fn export_failed(&mut self, note: String, out: Out, tx: &mut Tx) {
-        self.exporting = None;
+        self.finish_export();
         self.failed(note, out, tx);
     }
 
@@ -1116,17 +1145,14 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
         s.tool = if markup { Tool::Arrow } else { Tool::Pen };
         moved = true;
     }
+    // Turning the Lab off puts its tool away; placed markers stay.
+    if s.tool == Tool::Step && !s.steps() && s.gesture.is_none() {
+        s.pick(Tool::Arrow);
+        moved = true;
+    }
     if let Some(at) = s.leaving {
         if now - at >= LEAVE_S {
-            s.leaving = None;
-            s.give_back();
-            s.shot = None;
-            s.pending_shot = None;
-            s.clip = None;
-            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-            {
-                s.recording = None;
-            }
+            s.finish_close();
             if let Some(window) = &s.window {
                 window.close();
             }
@@ -1185,21 +1211,6 @@ static ANNOTATING_SELF: AtomicBool = AtomicBool::new(false);
 fn clear_self_annotate() {
     if ANNOTATING_SELF.swap(false, Ordering::AcqRel) {
         crate::capture_host::allow_own_window_in_capture(None);
-        if let Some(editor) = EDITOR.get() {
-            editor
-                .window
-                .set_exclude_from_capture(!crate::capture_host::own_windows_recorded());
-        }
-    }
-}
-
-/// Follows `capture.show_overlays_in_recordings` on the editor window.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn show_in_recordings(shown: bool) {
-    if let Some(editor) = EDITOR.get()
-        && !ANNOTATING_SELF.load(Ordering::Acquire)
-    {
-        editor.window.set_exclude_from_capture(!shown);
     }
 }
 
@@ -1246,23 +1257,22 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
                     | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary)
                     .0,
             )
-            .exclude_from_capture(!crate::capture_host::own_windows_recorded()),
+            .exclude_from_capture(false),
     );
     #[cfg(not(target_os = "macos"))]
-    let spec = spec.exclude_from_capture(!crate::capture_host::own_windows_recorded());
+    let spec = spec.exclude_from_capture(false);
     let spec = spec
-        .titlebar(Titlebar::new(48.0).controls(true).own_frame(true))
+        .titlebar(Titlebar::new(TOOLS_H).controls(true).own_frame(true))
         .chrome(Chrome {
             full_size_content: true,
-            traffic_lights: Some((14.0, 17.0)),
+            traffic_lights: Some((14.0, 15.0)),
             drag_regions: true,
         })
         .modifier_keys()
         .release_gpu_when_closed()
         .on_close_request(|s, tx| {
             if !s.on {
-                s.leaving = None;
-                s.give_back();
+                s.finish_close();
                 return CloseResponse::Close;
             }
             if !s.busy_closing() {
@@ -1270,7 +1280,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             }
             CloseResponse::Defer
         })
-        .on_open_failed(|s, _, _| s.give_back())
+        .on_open_failed(|s, _, _| s.finish_close())
         .on_window(|window| {
             #[cfg(target_os = "macos")]
             {
@@ -1670,9 +1680,13 @@ mod integration_tests {
             assert_eq!(l.show_history, rows.show_history);
             assert_eq!(l.show_narrate, rows.show_narrate);
             assert_eq!(l.compact_copy, rows.compact_copy);
-            assert_eq!(l.options[2], options_w);
+            if width >= 1440.0 {
+                assert_eq!(l.options[2], options_w);
+            } else {
+                assert!(l.options[2] > 0.0 && l.options[2] <= options_w);
+            }
             assert_eq!(l.options[3], OPTIONS_H);
-            assert_eq!(l.image[1], PAD + l.bar_h + GAP);
+            assert_eq!(l.image[1], l.bar_h + GAP);
             assert_eq!(l.panel[3], l.words[1] + l.words[3] + PAD);
             assert!(l.panel[3] <= editor.screen[1] - 2.0 * MARGIN);
         }
@@ -1691,7 +1705,7 @@ mod integration_tests {
                 "image stays centered for {tool:?}"
             );
             assert_eq!(l.bar_h, TOOLS_H, "{tool:?}");
-            assert_eq!(l.actions[1], PAD);
+            assert_eq!(l.actions[1], 0.0);
             assert_eq!(l.options[2], toolbar::options_width(&s));
             if tool == Tool::Crop {
                 assert!(l.crop_pad > 0.0, "crop reserves room for its handles");
@@ -1715,8 +1729,8 @@ mod integration_tests {
             s.pick(Tool::Highlight);
             let l = s.layout();
             assert_eq!(l.bar_h, TOOLS_H, "strictly one row at {width}");
-            assert_eq!(l.actions[1], PAD);
-            assert_eq!(l.options[1], PAD + (TOOLS_H - OPTIONS_H) * 0.5);
+            assert_eq!(l.actions[1], 0.0);
+            assert_eq!(l.options[1], (TOOLS_H - OPTIONS_H) * 0.5);
             assert!(l.options[0] > l.bar_left + topbar::TOOLS_W);
             assert_eq!(l.options[2], toolbar::options_width(&s));
             assert_eq!(l.actions[0], l.options[0] + l.options[2]);

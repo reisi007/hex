@@ -17,7 +17,7 @@ use x11rb::protocol::xproto::{ConnectionExt, KeyButMask};
 use x11rb::protocol::xtest;
 use x11rb::rust_connection::RustConnection;
 
-use crate::continuation::Continuation;
+use crate::continuation::{Continuation, with_space_after};
 use crate::linux::clipboard::{Selection, Snapshot};
 use crate::linux::input::activity;
 use crate::linux::input::{
@@ -242,6 +242,12 @@ fn offers_virtual_keyboard() -> bool {
 /// Whether the Wayland compositor advertises the global `interface`; false
 /// without a Wayland connection.
 pub(crate) fn wayland_offers(interface: &str) -> bool {
+    wayland_offers_all(&[interface])
+}
+
+/// Whether the Wayland compositor advertises every interface in `interfaces`
+/// from one registry list; false without a Wayland connection.
+pub(crate) fn wayland_offers_all(interfaces: &[&str]) -> bool {
     use wayland_client::globals::{GlobalListContents, registry_queue_init};
     use wayland_client::protocol::wl_registry::{self, WlRegistry};
     use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -264,9 +270,12 @@ pub(crate) fn wayland_offers(interface: &str) -> bool {
     let Ok((globals, _queue)) = registry_queue_init::<Globals>(&connection) else {
         return false;
     };
-    globals
-        .contents()
-        .with_list(|list| list.iter().any(|global| global.interface == interface))
+    globals.contents().with_list(|list| {
+        interfaces.iter().all(|wanted| {
+            list.iter()
+                .any(|global| global.interface.as_str() == *wanted)
+        })
+    })
 }
 
 fn on_path(program: &str) -> bool {
@@ -594,21 +603,32 @@ impl LinuxPaster {
     /// did nothing in between, as macOS and Windows join them. Only where
     /// [`activity`] reports their input; elsewhere it pastes as is. A
     /// `standalone` paste neither joins the previous one nor leaves a
-    /// continuation for the next (Labs › Signature).
+    /// continuation for the next (Labs › Signature). `send` says Return
+    /// follows, so the text gets no space after it.
     pub(crate) fn paste_dictation(
         &mut self,
         text: &str,
         shift: bool,
         standalone: bool,
+        send: bool,
     ) -> Result<()> {
-        let Some(revision) = activity::revision() else {
-            return self.paste(text, shift);
-        };
         let joinable = !standalone;
+        let space_after = joinable && !send && crate::labs::space_after_dictation();
+        let finish = |text: String| {
+            if space_after {
+                with_space_after(text)
+            } else {
+                text
+            }
+        };
+        let Some(revision) = activity::revision() else {
+            return self.paste(&finish(text.to_string()), shift);
+        };
         let text = self
             .continuation
             .join(revision, joinable, text)
             .unwrap_or_else(|| text.to_string());
+        let text = finish(text);
         self.paste(&text, shift)?;
         // Only a paste that reached the app is continued by the next one, and
         // a standalone paste ends the continuation instead.

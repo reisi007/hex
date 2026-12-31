@@ -86,10 +86,34 @@ grep -q 'Hex dictation is ready' "$work/listener.log"
 "$binary" app >"$work/app.log" 2>&1
 xdotool search --sync --onlyvisible --all --pid "$listener" --name '^Hex$' >/dev/null
 kill -0 "$listener"
+# A visible Hex window can still be finishing its first frame and activation.
+# The GTK target acknowledges FocusIn via the .ready file. Wait for a stable
+# target focus before holding the shortcut; do not refocus during dictation.
+focus_target() {
+  local stable=0 current
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    kill -0 "$target"
+    kill -0 "$listener"
+    current=$(xdotool getwindowfocus 2>/dev/null || true)
+    if [[ $current != "$window" ]]; then
+      stable=0
+      rm -f -- "$work/pasted.txt.ready"
+      xdotool windowfocus --sync "$window"
+    elif [[ -f "$work/pasted.txt.ready" ]]; then
+      stable=$((stable + 1))
+      if ((stable >= 10)); then return 0; fi
+    else
+      stable=0
+    fi
+    sleep 0.1
+  done
+  echo 'GTK target did not acknowledge and retain input focus before dictation' >&2
+  return 1
+}
 # Holds the shortcut over the speech, then waits until the target holds
 # `$1` transcripts of it.
 dictate() {
-  xdotool windowfocus --sync "$window"
+  focus_target
   echo 'Replaying speech through the held dictation shortcut...'
   xdotool keydown Alt_L keydown space
   sleep 0.5
@@ -102,6 +126,9 @@ dictate() {
     if (($(grep -oi 'ask what you can do for your country' "$work/pasted.txt" 2>/dev/null | wc -l) >= $1)); then break; fi
     sleep 0.05
   done
+  if [[ ! -f "$work/pasted.txt" ]]; then
+    echo "GTK target received no paste (expected window $window, focused $(xdotool getwindowfocus 2>/dev/null || echo unknown))" >&2
+  fi
   (($(grep -oi 'ask not what your country can do for you' "$work/pasted.txt" | wc -l) == $1))
   (($(grep -oi 'ask what you can do for your country' "$work/pasted.txt" | wc -l) == $1))
 }

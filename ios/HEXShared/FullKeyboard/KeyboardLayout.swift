@@ -173,15 +173,22 @@ nonisolated enum KeyboardPosture: Equatable, Sendable {
     /// under it to sit as far above the keys as Apple's predictive bar does.
     var hasSystemBand: Bool { self != .phone }
 
+    /// Whether Apple narrows the Duo's folded cover keyboard (iOS 27.3 and later): 18.5 pt in
+    /// from each side of the 466 pt screen (#2334), against 6.5 pt on iOS 27.1 and 27.2 (20 px
+    /// left, 19 px right of 1398 px at 3x, matching the iPhone's portrait side inset).
+    static var coverUsesNarrowInset: Bool {
+        (KeyboardLanguage.systemMajorVersion, KeyboardLanguage.systemMinorVersion) >= (27, 3)
+    }
+
     /// How far in from the screen's side Apple's keycaps start on the Duo; nil on an iPhone,
     /// where the keyboard has the whole width.
     var appleKeyInset: CGFloat? {
         switch self {
         case .phone: nil
-        // Folded: 18.5 pt in on the 466 pt cover screen, measured beside Apple's keyboard on a
-        // Duo (its keycaps start 54.5 px in at 2.95 px per point), so the platter's own inset and
-        // the keys' margin add up to it.
-        case .cover: 18.5
+        // Folded: 6.5 pt in before iOS 27.3 (1398 px @ 3x: 20 px left, 19 px right; on the 452 pt
+        // inset platter Hex's keys run to the view's edges), and 18.5 pt from iOS 27.3 (#2334,
+        // 54.5 px in at 2.95 px per point), so the platter's inset and the keys' margin add up.
+        case .cover: Self.coverUsesNarrowInset ? 18.5 : 6.5
         // Unfolded: 86 pt in on the 951 pt split screen, 19 pt joined (#3683's screenshots beside
         // Apple's keyboard on a Duo, iOS 27.3: its q starts 18 pt in, a point outside Hex's).
         case .unfoldedWide: 86
@@ -660,6 +667,9 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
     let split: SplitGeometry?
     /// Docked on an iPad, its letter keys' width (`padLetterWidth(innerWidth:...)`); nil elsewhere.
     let padLetterWidth: CGFloat?
+    /// Settings › Labs › Tools in the bar: the arrow's cell, at the strip's end away from the Hex
+    /// key, comes off the suggestion slots (`StripToolsView.cellWidth`). 0 while it's off.
+    var stripToolsWidth: CGFloat = 0
 
     init(
         width: CGFloat,
@@ -881,9 +891,14 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
     /// (its dividers sit at a third and two thirds of the keyboard), with the Hex key's room
     /// taken from the slot beside it. In Apple's bar, thirds of what the Hex key's cell leaves,
     /// as Apple's three cells share what its icon's cell leaves.
+    /// With the tools' arrow, thirds of what it and the Hex key leave.
     var stripSlotFrames: [CGRect] {
-        let strip = stripFrame
-        let bar = metrics.appleBar ? strip : stripBarFrame
+        var strip = stripFrame
+        if stripToolsWidth > 0 {
+            strip.size.width = max(0, strip.width - stripToolsWidth)
+            if !hexOnLeading { strip.origin.x += stripToolsWidth }
+        }
+        let bar = metrics.appleBar || stripToolsWidth > 0 ? strip : stripBarFrame
         let third = bar.width / 3
         return (0..<3).map { index in
             let minX = max(strip.minX, bar.minX + CGFloat(index) * third)

@@ -5,6 +5,7 @@ use super::*;
 
 pub(super) fn settings_window(ui: &mut Ui) {
     *ui = mac_fixture();
+    ui.settings.labs.new_settings_window = true;
     crate::labs::apply(&ui.settings.labs);
 }
 
@@ -14,6 +15,7 @@ pub(super) fn shortcuts(ui: &mut Ui, query: &str) {
     *ui = mac_fixture();
     let settings = &mut ui.settings;
     settings.experimental.hex_microphone = false;
+    settings.labs.new_settings_window = true;
     settings.labs.keyboard_shortcuts = true;
     settings.labs.caps_lock_dictation = true;
     settings.labs.cancel_any_mode = true;
@@ -115,4 +117,45 @@ pub(super) fn auto_languages(ui: &mut Ui, model: TranscriptionModelId) {
         language: crate::transcription::models::AUTO_LANGUAGE.into(),
     };
     ui.picker.installed = Some(vec![model]);
+}
+
+pub(super) fn app_blacklist(ui: &mut Ui) {
+    labs_with_some_on(ui);
+    ui.settings.labs.app_blacklist = true;
+    ui.settings.labs.app_blacklist_apps = vec!["Messages".into(), "Slack".into()];
+    crate::labs::apply(&ui.settings.labs);
+    ui.lab_store.search = rune::TextEdit::new("blacklist".to_owned());
+}
+
+pub(super) fn app_blacklist_picker(ui: &mut Ui) {
+    labs_with_some_on(ui);
+    ui.settings.labs.app_blacklist = true;
+    ui.settings.labs.app_blacklist_apps = vec!["Slack".into()];
+    crate::labs::apply(&ui.settings.labs);
+    ui.lab_store.search = rune::TextEdit::new("blacklist".to_owned());
+    modes::fixture_catalog(ui);
+    ui.modes.picker_target = modes::PickerTarget::AppBlacklist;
+    ui.modes.application_picker_open = true;
+}
+
+pub(super) fn drop_hover(ui: &mut Ui) {
+    *ui = portal_fixture();
+    ui.settings.labs.drop_transcribe = true;
+    crate::labs::apply(&ui.settings.labs);
+    ui.drop = drop_transcribe::DropTranscribe::fixture_dragging(drop_transcribe::Drag::Accepted);
+}
+
+pub(super) fn drop_running(ui: &mut Ui) {
+    *ui = portal_fixture();
+    ui.settings.labs.drop_transcribe = true;
+    crate::labs::apply(&ui.settings.labs);
+    ui.drop = drop_transcribe::DropTranscribe::fixture_running();
+    ui.pane = Pane::TranscribeFile;
+}
+
+pub(super) fn transcribe_file(ui: &mut Ui) {
+    *ui = portal_fixture();
+    ui.settings.labs.drop_transcribe = true;
+    crate::labs::apply(&ui.settings.labs);
+    ui.pane = Pane::TranscribeFile;
 }

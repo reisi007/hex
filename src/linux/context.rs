@@ -105,6 +105,32 @@ fn window_capture_backend(
     WindowCaptureBackend::Unsupported
 }
 
+/// Whether silent focused-window screenshots can run on this Linux desktop.
+/// Wlroots needs every global `sway::capture` binds up front (including
+/// `zwlr_foreign_toplevel_manager_v1` for focused-window correlation); Sway
+/// 1.11 and compositors missing any of them stay hidden.
+pub(crate) fn automatic_window_screenshot_supported() -> bool {
+    let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let backend = window_capture_backend(crate::linux::session::LinuxSession::detect(), &desktops);
+    let wlroots_globals = backend == WindowCaptureBackend::Wlroots
+        && crate::linux::paste::wayland_offers_all(&[
+            "ext_foreign_toplevel_list_v1",
+            "zwlr_foreign_toplevel_manager_v1",
+            "ext_foreign_toplevel_image_capture_source_manager_v1",
+            "ext_image_copy_capture_manager_v1",
+            "wl_shm",
+        ]);
+    backend_is_supported(backend, wlroots_globals)
+}
+
+fn backend_is_supported(backend: WindowCaptureBackend, wlroots_globals: bool) -> bool {
+    match backend {
+        WindowCaptureBackend::X11 | WindowCaptureBackend::Kde => true,
+        WindowCaptureBackend::Wlroots => wlroots_globals,
+        WindowCaptureBackend::Gnome | WindowCaptureBackend::Unsupported => false,
+    }
+}
+
 fn map_x11_error(
     error: crate::linux::window_capture::x11::CaptureError,
 ) -> ContextPart<ImageAttachment> {
@@ -273,6 +299,21 @@ pub(crate) fn focused_application() -> Option<String> {
             .unwrap_or_else(|error| error.into_inner()) = Some((key, application.clone()));
     }
     application
+}
+
+/// The focused application for choosing a capture's active mode vocabulary
+/// at the shortcut press. No Accessibility page read or Words on screen
+/// reader is needed; screen terms stay empty.
+pub(crate) fn hotword_context() -> ContextSnapshot {
+    let Some(window) = focused_window(true) else {
+        return ContextSnapshot::default();
+    };
+    let (_, application) = application_of(&window);
+    ContextSnapshot {
+        application,
+        window_title: window.title,
+        ..Default::default()
+    }
 }
 
 fn x11_focused_window(read_title: bool) -> Option<FocusedWindow> {

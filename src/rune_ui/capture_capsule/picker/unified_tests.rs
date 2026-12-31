@@ -1,6 +1,6 @@
+use rune::rune_json::Value;
 use rune::text::TextSystem;
 use rune::{Env, Runtime};
-use serde_json::Value;
 
 use super::unified::{
     AnnotateAim, Bar, BarAction, Look, Purpose, READOUT_H, RecordOption, RecordOptions,
@@ -210,7 +210,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         find(key).unwrap_or_else(|| {
             panic!(
                 "missing key {key} in tree:\n{}",
-                serde_json::to_string_pretty(&tree).unwrap()
+                rune::rune_json::to_string_pretty(&tree).unwrap()
             )
         })
     };
@@ -230,7 +230,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
         assert!(
             text["children"]
                 .as_array()
-                .is_none_or(std::vec::Vec::is_empty),
+                .is_none_or(|children| children.is_empty()),
             "the Text segment's label is drawn, not announced twice: {text}"
         );
     } else {
@@ -259,7 +259,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
     assert!(
         annotate["children"]
             .as_array()
-            .is_none_or(std::vec::Vec::is_empty),
+            .is_none_or(|children| children.is_empty()),
         "decorative keycap and inner label are hidden from screen readers: {annotate}"
     );
 
@@ -410,26 +410,28 @@ fn text_sits_between_record_and_annotate_and_beside_screenshot_without_it() {
         );
     }
 
-    // A stable build keeps its original bar: no Text segment, and with Annotate
-    // off only Close and the targets.
+    // A stable build ships the same bar, including the Text segment.
     let stable = crate::dev_build::pretend_stable();
-    assert!(!text_enabled());
+    assert!(text_enabled());
     assert_eq!(
         purposes(true, text_enabled()),
-        &[Purpose::Shot, Purpose::Record][..]
+        &[Purpose::Shot, Purpose::Record, Purpose::Text][..]
     );
-    assert_eq!(purposes(false, text_enabled()), &[Purpose::Shot][..]);
+    assert_eq!(
+        purposes(false, text_enabled()),
+        &[Purpose::Shot, Purpose::Text][..]
+    );
     assert_eq!(
         sample_bar(Purpose::Text, true).shown_purpose(),
-        Purpose::Shot,
-        "a stale Text choice never reaches a stable bar"
+        Purpose::Text,
+        "a stale Text choice stays on Text in a stable build"
     );
     let compact = bar_width(&sample_bar(Purpose::Shot, false));
     assert!(
-        compact < 200.0,
-        "the original Close + targets width: {compact}"
+        compact < 400.0,
+        "the Close + targets + Text width: {compact}"
     );
-    assert!(bar_width(&sample_bar(Purpose::Record, true)) > compact + 200.0);
+    assert!(bar_width(&sample_bar(Purpose::Record, true)) > compact + 100.0);
     drop(stable);
 }
 

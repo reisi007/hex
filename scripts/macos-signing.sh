@@ -22,6 +22,23 @@ hex_codesign_identity() {
   printf '%s\n' "$identity"
 }
 
+# The explicitly configured local-build signing identity, when there is one.
+# A separate variable from HEX_CODESIGN_IDENTITY on purpose: the release,
+# service, and notarize paths read only the generic name through
+# hex_codesign_identity's strict Developer ID validation, so a teamless
+# local identity can never leak into them by a shared environment. Only a
+# HEX_LOCAL_BUILD=1 build-app.sh run reads this name, and only then is any
+# configured value accepted — no Developer ID or team requirement. Anything
+# else (no local build, nothing configured) prints nothing and returns 1, so
+# callers fall through to the strict Developer ID path.
+hex_local_codesign_identity() {
+  if [ "${HEX_LOCAL_BUILD:-}" = 1 ] && [ -n "${HEX_LOCAL_CODESIGN_IDENTITY:-}" ]; then
+    printf '%s\n' "$HEX_LOCAL_CODESIGN_IDENTITY"
+  else
+    return 1
+  fi
+}
+
 # Submit one artifact and wait. A local notarytool keychain profile wins;
 # otherwise CI authenticates with an App Store Connect API key file.
 hex_notarize() {

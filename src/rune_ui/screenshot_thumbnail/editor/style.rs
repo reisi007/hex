@@ -1,5 +1,8 @@
 //! Annotation colors are RGB values stored in the screenshot document.
 
+use crate::app_settings::DEFAULT_REDACTION_STRENGTH;
+pub(crate) use crate::app_settings::ScreenshotRedaction as Redaction;
+
 pub(crate) const PALETTE: [(&str, [u8; 3]); 10] = [
     ("Black", [0x17, 0x17, 0x17]),
     ("Red", [0xed, 0x38, 0x38]),
@@ -57,6 +60,48 @@ impl Shape {
     }
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ArrowKind {
+    #[default]
+    Straight,
+    Curved,
+    Elbow,
+}
+
+impl ArrowKind {
+    pub(crate) const ALL: [Self; 3] = [Self::Straight, Self::Curved, Self::Elbow];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Straight => "Straight",
+            Self::Curved => "Curved",
+            Self::Elbow => "Elbow",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ArrowCap {
+    #[default]
+    None,
+    Chevron,
+    Triangle,
+    Dot,
+}
+
+impl ArrowCap {
+    pub(crate) const ALL: [Self; 4] = [Self::None, Self::Chevron, Self::Triangle, Self::Dot];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Chevron => "Chevron",
+            Self::Triangle => "Triangle",
+            Self::Dot => "Dot",
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TextStyle {
     Standard,
@@ -97,27 +142,6 @@ impl TextStyle {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Redaction {
-    Pixelate,
-    Secure,
-    Smooth,
-    Black,
-}
-
-impl Redaction {
-    pub(crate) const ALL: [Self; 4] = [Self::Pixelate, Self::Secure, Self::Smooth, Self::Black];
-
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Pixelate => "Pixelate",
-            Self::Secure => "Blur (secure)",
-            Self::Smooth => "Blur (smooth)",
-            Self::Black => "Black Out",
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Style {
     pub(crate) color: [u8; 3],
     pub(crate) size: u16,
@@ -128,6 +152,9 @@ pub(crate) struct Style {
     pub(crate) redaction: Redaction,
     pub(crate) strength: u8,
     pub(crate) filled: bool,
+    pub(crate) arrow_kind: ArrowKind,
+    pub(crate) arrow_start: ArrowCap,
+    pub(crate) arrow_end: ArrowCap,
 }
 
 impl Default for Style {
@@ -140,8 +167,11 @@ impl Default for Style {
             opacity: 40,
             background_opacity: 100,
             redaction: Redaction::Black,
-            strength: 40,
+            strength: DEFAULT_REDACTION_STRENGTH,
             filled: false,
+            arrow_kind: ArrowKind::Straight,
+            arrow_start: ArrowCap::None,
+            arrow_end: ArrowCap::Chevron,
         }
     }
 }
@@ -198,6 +228,9 @@ mod tests {
         assert_eq!(ink.redaction, Redaction::Black);
         assert_eq!(ink.strength, 40);
         assert!(!ink.filled);
+        assert_eq!(ink.arrow_kind, ArrowKind::Straight);
+        assert_eq!(ink.arrow_start, ArrowCap::None);
+        assert_eq!(ink.arrow_end, ArrowCap::Chevron);
         assert!(!Style::legacy(super::super::marks::Tool::Box).filled);
         assert_eq!(Some(Style::highlight().color), parse_hex("#ffdc00"));
         assert_eq!(Style::highlight().opacity, 40);

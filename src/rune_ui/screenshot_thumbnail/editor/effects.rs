@@ -1292,8 +1292,8 @@ mod tests {
         redact(&mut other, rect, &[scaled(region, 2.0)]);
         assert_eq!(two, other, "scale 2 secure ignores underlying pixels");
         assert_ne!(one, two, "scale changes secure pattern and blur");
-        assert!(one.chunks_exact(4).all(|p| p[3] == 255));
-        assert!(two.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(one.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        assert!(two.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 
     fn composite_plate(base: &[u8], plate: &[u8]) -> Vec<u8> {
@@ -1356,21 +1356,39 @@ mod tests {
             [0, 0, 0, 128],
             "outside carries the dim alpha"
         );
-        let outside = plate.chunks_exact(4).filter(|p| p[3] == 128).count();
-        let inside = plate.chunks_exact(4).filter(|p| p[3] == 0).count();
+        let outside = plate
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] == 128)
+            .count();
+        let inside = plate
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] == 0)
+            .count();
         assert!(outside > 0 && inside > 0);
         assert!(
-            plate.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 128),
+            plate
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] > 0 && p[3] < 128),
             "the rounded edge is anti-aliased"
         );
         assert!(
-            plate.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]),
+            plate.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]),
             "the plate only carries black with alpha"
         );
 
         let rectangle = spotlight_plate(size, &light([4.0, 4.0, 36.0, 36.0], Shape::Rectangle), 50);
         assert!(
-            rectangle.chunks_exact(4).all(|p| p[3] == 0 || p[3] == 128),
+            rectangle
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[3] == 0 || p[3] == 128),
             "straight edges stay pixel crisp"
         );
     }

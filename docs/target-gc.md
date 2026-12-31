@@ -40,7 +40,11 @@ real `debug/` or `release/` directory:
   with `FILE_FLAG_OPEN_REPARSE_POINT`, then the GC rejects handles reporting the
   reparse-point attribute before unlinking.
 - The checkout root, any ancestor of it, and arbitrary directories without
-  Cargo's cache marker are refused. Legitimate custom `CARGO_TARGET_DIR` paths
+  Cargo's cache marker are refused. The root/ancestor comparison is by
+  directory identity (device + inode), not path spelling, so a case-variant
+  alias on a case-insensitive filesystem cannot disguise the checkout or an
+  ancestor containing it as a cargo target; the identically-spelled ancestor
+  check is kept for bind mounts. Legitimate custom `CARGO_TARGET_DIR` paths
   are accepted when they carry the marker.
 - `.git`, `Cargo.toml`, `CACHEDIR.TAG`, and `.rustc_info.json` are never evicted.
 

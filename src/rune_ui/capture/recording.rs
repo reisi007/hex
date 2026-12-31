@@ -1,4 +1,4 @@
-//! The Screen recording section of the unified Capture settings pane.
+//! The Screen recording section of the Capture pane.
 
 use rune::El;
 
@@ -66,6 +66,7 @@ fn portable_microphone_row(ui: &Ui, p: Paint) -> El {
         segmented(
             p,
             "record-microphone-control",
+            tr("Microphone"),
             &[tr("None"), tr("Same as dictation")],
             mic,
             |ui, index| {

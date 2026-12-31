@@ -1506,6 +1506,8 @@ mod tests {
         assert!(browser_bundle("com.ardia.browser.helper", None));
         assert!(browser_bundle("at.studio.AsideBrowser.helper", None));
         assert!(browser_bundle("company.thebrowser.dia.helper", None));
+        assert!(browser_bundle("dev.serafim.fast.core", None));
+        assert!(!browser_bundle("dev.serafim.faster", None));
         assert!(browser_bundle("app.zen-browser.zen", None));
         assert!(browser_bundle("app.zen-browser.plugincontainer", None));
         assert!(browser_bundle(
@@ -1683,6 +1685,7 @@ mod tests {
             ("helium", "Helium", Some("net.imput.helium"), true),
             ("helium-browser", "Helium", Some("net.imput.helium"), true),
             ("helium.exe", "Helium", Some("net.imput.helium"), true),
+            ("ardia", "ardia", Some("com.ardia.browser"), true),
             (
                 "com.vivaldi.Vivaldi.helper",
                 "Vivaldi Helper",

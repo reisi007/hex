@@ -59,6 +59,16 @@ impl Continuation {
     }
 }
 
+/// Labs › Space after dictation: `text` with one space after it, unless it
+/// is blank or already ends in whitespace. The next dictation's join adds no
+/// second space.
+pub fn with_space_after(mut text: String) -> String {
+    if !text.trim().is_empty() && !text.ends_with(char::is_whitespace) {
+        text.push(' ');
+    }
+    text
+}
+
 fn join(previous: &str, next: &str) -> String {
     let sentence_start = ends_sentence(previous);
     let mut next = set_initial_case(next, sentence_start);
@@ -125,31 +135,44 @@ fn set_initial_case(text: &str, uppercase: bool) -> String {
     text.to_string()
 }
 
+/// Words that start a clause, joined in lowercase when an earlier dictation
+/// left the sentence open. Only listed words change, so names keep their
+/// capitals; words that often begin a name ("Le Mans", "Des Moines") stay
+/// out.
+const ENGLISH_CLAUSE_WORDS: &[&str] = &[
+    "a", "an", "and", "as", "because", "but", "for", "if", "nor", "or", "so", "the", "then",
+    "though", "to", "when", "while", "yet",
+];
+
+const FRENCH_CLAUSE_WORDS: &[&str] = &[
+    "alors", "avec", "car", "comme", "dans", "donc", "ensuite", "et", "lorsque", "mais", "ni",
+    "ou", "où", "parce", "pour", "puis", "puisque", "quand", "que", "qui", "sans", "si", "sinon",
+    "sur", "un", "une",
+];
+
+/// Elided French forms ("Qu'il", "Lorsqu'on") that start a clause.
+const ELIDED_CLAUSE_WORDS: &[&str] = &["qu", "lorsqu", "puisqu", "jusqu"];
+
 fn sentence_initial_word(text: &str, start: usize) -> bool {
     let word = text[start..]
-        .split(|character: char| !character.is_alphabetic() && character != '\'')
+        .split(|character: char| !character.is_alphabetic() && !is_apostrophe(character))
         .next()
         .unwrap_or_default();
-    matches!(
-        word.to_ascii_lowercase().as_str(),
-        "a" | "an"
-            | "and"
-            | "as"
-            | "because"
-            | "but"
-            | "for"
-            | "if"
-            | "nor"
-            | "or"
-            | "so"
-            | "the"
-            | "then"
-            | "though"
-            | "to"
-            | "when"
-            | "while"
-            | "yet"
-    )
+    // An all-caps word ("UN", "OR") is an acronym, not a capitalized word.
+    if word.chars().skip(1).any(char::is_uppercase) {
+        return false;
+    }
+    let word = word.to_lowercase();
+    match word.split_once(is_apostrophe) {
+        Some((elided, _)) => ELIDED_CLAUSE_WORDS.contains(&elided),
+        None => [ENGLISH_CLAUSE_WORDS, FRENCH_CLAUSE_WORDS]
+            .iter()
+            .any(|words| words.contains(&word.as_str())),
+    }
+}
+
+fn is_apostrophe(character: char) -> bool {
+    matches!(character, '\'' | '’')
 }
 
 fn replace_character(text: &str, index: usize, replacement: impl Iterator<Item = char>) -> String {
@@ -225,6 +248,43 @@ mod tests {
         );
         assert_eq!(join("Already spaced. ", "Next sentence."), "Next sentence.");
         assert_eq!(join("Hello", ", world."), ", world.");
+    }
+
+    #[test]
+    fn a_space_after_a_dictation_is_single_and_the_next_join_adds_none() {
+        assert_eq!(with_space_after("Hello there.".into()), "Hello there. ");
+        for unchanged in ["Hello there. ", "- one\n", "", " "] {
+            assert_eq!(with_space_after(unchanged.into()), unchanged);
+        }
+
+        let mut continuation = Continuation::default();
+        continuation.record(0, true, with_space_after("Hello there.".into()));
+        let next = continuation.join(0, true, "and again").unwrap();
+        assert_eq!(with_space_after(next), "And again ");
+    }
+
+    #[test]
+    fn lowercases_french_clause_words_mid_sentence() {
+        assert_eq!(
+            join("On garde la première version,", "Mais sans le logo."),
+            " mais sans le logo."
+        );
+        assert_eq!(
+            join("Il faut prévenir les voisins", "Et aussi le gardien."),
+            " et aussi le gardien."
+        );
+        assert_eq!(join("Je pense", "Qu’il viendra."), " qu’il viendra.");
+        assert_eq!(
+            join("On part à", "La Rochelle demain."),
+            " La Rochelle demain."
+        );
+        assert_eq!(join("C'est fini.", "mais pas tout."), " Mais pas tout.");
+    }
+
+    #[test]
+    fn keeps_acronyms_that_spell_clause_words() {
+        assert_eq!(join("Ask the", "UN about it."), " UN about it.");
+        assert_eq!(join("Use", "OR here."), " OR here.");
     }
 
     #[test]

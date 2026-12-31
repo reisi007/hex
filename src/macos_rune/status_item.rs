@@ -18,6 +18,7 @@ use crate::desktop::i18n::{menu_label as label, tr, tr_fill};
 use crate::transcription::models::TranscriptionModelId;
 
 mod capture_menu;
+mod console;
 mod dictate;
 mod icons;
 mod meeting_menu;
@@ -25,6 +26,7 @@ mod model_menu;
 mod recent_captures;
 mod vocabulary_menu;
 
+pub(super) use console::update_console;
 use icons::MenuIcon;
 #[cfg(test)]
 use meeting_menu::button_timer;
@@ -50,6 +52,8 @@ pub enum StatusItemAction {
     /// Labs › Dictate from menu bar: start a dictation, or stop the one recording.
     ToggleDictation,
     SelectModel(TranscriptionModelId),
+    /// The Speech Model menu's Remote dictation row.
+    SelectConsoleModel,
     CancelModelPreparation,
     PasteLast,
     /// Labs › Copy dictation audio: the newest kept recording as a file on
@@ -131,6 +135,11 @@ objc2::define_class!(
             }
         }
 
+        #[unsafe(method(selectConsoleModel:))]
+        fn select_console_model(&self, _sender: &AnyObject) {
+            let _ = self.ivars().actions.try_send(StatusItemAction::SelectConsoleModel);
+        }
+
         #[unsafe(method(cancelModelPreparation:))]
         fn cancel_model_preparation(&self, _sender: &AnyObject) {
             let _ = self.ivars().actions.try_send(StatusItemAction::CancelModelPreparation);
@@ -182,7 +191,7 @@ objc2::define_class!(
         #[unsafe(method(recordScreen:))]
         fn record_screen(&self, _sender: &AnyObject) {
             #[cfg(hex_capture)]
-            let _ = crate::screenshots::record();
+            let _ = crate::screenshots::record_from_menu();
         }
 
         #[unsafe(method(captureArea:))]
@@ -726,6 +735,7 @@ struct StatusItemController {
     /// (`model_menu::update_transcription` rebuilds them).
     models_menu: Retained<NSMenu>,
     model_items: RefCell<Vec<(TranscriptionModelId, Retained<NSMenuItem>)>>,
+    model_console: console::ConsoleMenuItem,
     model_empty: Retained<NSMenuItem>,
     model_preparing: Retained<NSMenuItem>,
     model_cancel: Retained<NSMenuItem>,
@@ -764,6 +774,8 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     models.setAutoenablesItems(false);
     let vocabulary = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Vocabulary"));
     vocabulary.setAutoenablesItems(false);
+    // General's Remote dictation card has no TranscriptionModelId: one row above them.
+    let model_console = console::install(&models, &target, mtm);
     let model_empty = add_item(&models, &target, &no_models(), sel!(openModels:), mtm);
     model_empty.setEnabled(false);
     models.addItem(&NSMenuItem::separatorItem(mtm));
@@ -796,10 +808,18 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
     let mut upcoming_slots = Vec::with_capacity(UPCOMING_ROWS);
     for row in ROWS {
         if row == Row::Separator {
-            capture_section = Some(capture_menu::build_section(&menu, &target, mtm));
+            let section = capture_menu::build_section(&menu, &target, mtm);
+            // Recent Captures sits above the hoisted plain-text folder row, so
+            // View History is immediately followed by Open Screenshots Folder
+            // (or Open Recordings Folder), and the folder row still shows when
+            // the strip is hidden because no captures exist.
             recent_captures = Some(recent_captures::RecentCaptures::install(
-                &menu, None, &target, mtm,
+                &menu,
+                Some(&section.open_folder),
+                &target,
+                mtm,
             ));
+            capture_section = Some(section);
         }
         let item = match (row, row.title()) {
             (_, None) => NSMenuItem::separatorItem(mtm),
@@ -919,6 +939,7 @@ pub fn install() -> Result<Receiver<StatusItemAction>> {
             target,
             models_menu: models,
             model_items: RefCell::new(Vec::new()),
+            model_console,
             model_empty,
             model_preparing,
             model_cancel,

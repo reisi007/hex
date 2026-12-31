@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::compose::{Compositor, Frame};
+use rune::wgpu;
 use rune::{OverlayHandle, OverlayOptions, OverlaySpec, ScreenEdge};
 
 use crate::app_settings::IndicatorPosition;
@@ -236,6 +237,9 @@ impl HudSender {
             watch.described = true;
         }
         let failure = self.overlay.failure();
+        watch
+            .first_frame
+            .set_building(PAINTER_BUILDING.load(Ordering::Acquire));
         let FirstFrameCheck {
             reason,
             hide,
@@ -768,48 +772,6 @@ const GPU_IDLE: Duration = Duration::ZERO;
 #[cfg(not(target_os = "macos"))]
 const PAINTER_IDLE: Duration = Duration::from_secs(GPU_IDLE.as_secs() + 5 * 60);
 
-/// The format the HUD draws in on Windows and Linux (Rune drops the
-/// surface's sRGB suffix for `srgb_blend`).
-const HUD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
-
-/// A painter made ahead of the HUD's first frame on a device `prepare_gpu`
-/// was given.
-static PREBUILT: Mutex<Option<(wgpu::Device, Painter)>> = Mutex::new(None);
-
-/// Makes the HUD's pipeline on `device` off the UI thread, for the HUD's next
-/// first frame: compiling it there takes 75 to 115 ms on Windows. Unclaimed,
-/// it goes after a while, since it keeps the device alive.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn prepare_gpu(device: &wgpu::Device) {
-    let lock = || PREBUILT.lock().unwrap_or_else(|error| error.into_inner());
-    if lock().as_ref().is_some_and(|(made, _)| made == device) {
-        return;
-    }
-    let painter = Painter::with_color_space(device, HUD_FORMAT, false);
-    *lock() = Some((device.clone(), painter));
-    let device = device.clone();
-    let _ = std::thread::Builder::new()
-        .name("hud-prepared".into())
-        .spawn(move || {
-            std::thread::sleep(Duration::from_secs(70));
-            let mut slot = lock();
-            if slot.as_ref().is_some_and(|(made, _)| *made == device) {
-                slot.take();
-            }
-        });
-}
-
-/// `prepare_gpu`'s painter, when it was made on `device` for `format` and `linear`.
-fn prebuilt(device: &wgpu::Device, format: wgpu::TextureFormat, linear: bool) -> Option<Painter> {
-    let mut slot = PREBUILT.lock().unwrap_or_else(|error| error.into_inner());
-    slot.as_ref()
-        .is_some_and(|(made, painter)| {
-            made == device && painter.format == format && painter.linear == linear
-        })
-        .then(|| slot.take().map(|(_, painter)| painter))
-        .flatten()
-}
-
 /// Adds the HUD's overlay to the app; send its events through the returned
 /// sender.
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
@@ -1186,6 +1148,11 @@ struct GpuSlot {
     releasing: Option<u64>,
 }
 
+/// Whether the HUD's painter is compiling its shaders on the overlay's thread.
+/// Windows' first-frame watch reads it from another thread, and can't take
+/// the painter's lock, which the frame holds while it compiles (#4875).
+static PAINTER_BUILDING: AtomicBool = AtomicBool::new(false);
+
 /// The painter that draws `f`, made on its device, format, and blend space
 /// when `gpu` has none for them.
 fn painter<'a>(
@@ -1197,11 +1164,25 @@ fn painter<'a>(
         *device != f.device_key() || painter.format != f.format || painter.linear != linear
     }) {
         tracing::info!(gpu = %rune::describe_gpu(f.device), "HUD draws");
-        let painter = prebuilt(f.device, f.format, linear)
-            .unwrap_or_else(|| Painter::with_color_space(f.device, f.format, linear));
-        *gpu = Some((f.device_key(), painter));
+        // Always made here, on the frame's own device: a painter made ahead on
+        // the device Rune warmed could be handed to a frame on another wgpu
+        // instance whose device compares equal (wgpu compares devices by a
+        // number each instance counts from the start), and drawing with its
+        // buffers there panics (#4322).
+        PAINTER_BUILDING.store(true, Ordering::Release);
+        *gpu = Some((
+            f.device_key(),
+            Painter::with_color_space(f.device, f.format, linear),
+        ));
+        PAINTER_BUILDING.store(false, Ordering::Release);
     }
-    &gpu.as_ref().expect("created above").1
+    let painter = &gpu.as_ref().expect("created above").1;
+    if crate::labs::classic_indicator() && !painter.classic_ready() {
+        PAINTER_BUILDING.store(true, Ordering::Release);
+        painter.classic_pipeline(f.device);
+        PAINTER_BUILDING.store(false, Ordering::Release);
+    }
+    painter
 }
 
 impl HudCompositor {

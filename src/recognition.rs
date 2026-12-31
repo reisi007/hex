@@ -13,12 +13,11 @@ use crate::desktop::events::{DictationPhase, EventLog, VoiceEvent, VoiceState, n
 use crate::dictation::audio::{
     DictationAudio, DictationAudioEvent, FinishTail, ListenerQueues, LostCapture,
 };
-use crate::dictation::context::ContextSnapshot;
 use crate::dictation::indicator::{DictationIndicatorEvent, DictationIndicatorSender};
 use crate::dictation::service::{
     Completion, DictationAudioChunk, DictationControl, DictationLevel, LEASE, MICROPHONE_LOST,
-    ProgrammaticDictationResult, ProgrammaticDictationStart, TerminalOutcome, finish_with_result,
-    lease_expired, level_for, remember_completion,
+    PinnedBackend, ProgrammaticDictationResult, ProgrammaticDictationStart, TerminalOutcome,
+    finish_with_result, lease_expired, level_for, remember_completion,
 };
 use crate::dictation::{DictationClip, Finish, POST_RELEASE_TAIL};
 use crate::feedback::{self, Tone};
@@ -40,7 +39,7 @@ mod stop_phrase;
 
 use capture_actions::{control_dictation, handle_hotkey_action, paste_last};
 use context_watch::ContextWatch;
-use events::handle_dictation_event;
+use events::{emit_engine_state, emit_state, handle_dictation_event};
 #[cfg(hex_capture)]
 use guards::paste_picker_paused;
 use guards::{Release, WarmRelease, capture_boundary, capture_refusal, paste_last_refusal};
@@ -143,6 +142,9 @@ struct ProgrammaticDictation {
     source: String,
     levels: SyncSender<DictationLevel>,
     audio: Option<SyncSender<DictationAudioChunk>>,
+    /// The remote choice pinned before this capture's audio began; None is
+    /// the local backend. Programmatic captures are audio-only.
+    remote: Option<crate::transcription::remote::RemoteCapture>,
     /// Whether this capture was pressed while the warm microphone was
     /// released, so its finish uses wall-clock time instead of the stream's.
     pressed_cold: bool,
@@ -165,6 +167,8 @@ struct LostProgrammaticDictation {
     source: String,
     lease_deadline: Instant,
     clip: DictationClip,
+    /// The pin the cut-short capture started with, kept for its /finish.
+    remote: Option<crate::transcription::remote::RemoteCapture>,
 }
 
 impl LostProgrammaticDictation {
@@ -267,6 +271,7 @@ pub fn listen(
     #[cfg(hex_capture)]
     let mut capture_shortcut = crate::capture_host::CaptureShortcut::default();
     let (mut transcription_revision, _) = crate::app_settings::transcription_selection();
+    let mut prev_remote_enabled = crate::app_settings::runtime_enabled();
     let mut personal_host_enabled = crate::personal_commands::host_needed(
         crate::app_settings::custom_transformations_selected(),
     );
@@ -288,12 +293,23 @@ pub fn listen(
         hotkeys.suspend_all();
     }
     if hotkeys.dictation.is_recording() {
+        let remote = crate::transcription::remote::RemoteCapture::start_current_with_context(
+            &context.hotword_context(None),
+        );
+        input.set_hotkey_remote(remote.is_some());
+        let ocr = if remote.is_some() {
+            crate::dictation::ocr_capture::OcrCapture::default()
+        } else {
+            crate::dictation::ocr_capture::OcrCapture::start_for_capture()
+        };
+        dictation_worker.begin_hotkey(remote, ocr);
         let accepted = input.start(capture_boundary(&input, release.press))?;
         if accepted {
             release.begin();
             events.dictation(DictationPhase::Started, "")?;
             indicator.send(DictationIndicatorEvent::Started);
         } else {
+            dictation_worker.cancel_hotkey();
             hotkeys.dictation.suspend();
         }
     }
@@ -454,9 +470,6 @@ pub fn listen(
                         partials,
                         reply,
                     }) => {
-                        // A programmatic capture doesn't stream here, so it
-                        // has no live text: a client's partials end at once.
-                        drop(partials);
                         if programmatic.is_some() || input.is_recording() || hotkeys.any_recording()
                         {
                             let _ = reply.send(Err("dictation-busy".into()));
@@ -464,8 +477,17 @@ pub fn listen(
                         }
                         let id = next_programmatic_id;
                         next_programmatic_id = next_programmatic_id.wrapping_add(1).max(1);
+                        // Pin before the stream starts, exactly like a press,
+                        // but audio-only: the programmatic origin starts no
+                        // screenshot worker.
+                        let remote = crate::transcription::remote::RemoteCapture::start_current_for(
+                            crate::transcription::remote::CaptureOrigin::Programmatic,
+                        );
                         let boundary = capture_boundary(&input, release.press);
-                        match input.start_programmatic(boundary) {
+                        // A remote-pinned capture is whole-clip: it never
+                        // streams locally, so its client's partials end at once.
+                        let partials = partials.filter(|_| remote.is_none());
+                        match input.start_programmatic(boundary, partials) {
                             Ok(()) => {
                                 hotkeys.disarm_pending_gestures();
                                 crate::translate::interrupt();
@@ -474,12 +496,17 @@ pub fn listen(
                                     source,
                                     "programmatic dictation started"
                                 );
+                                let backend = remote.as_ref().map_or(
+                                    PinnedBackend::Local,
+                                    crate::transcription::remote::RemoteCapture::pinned_backend,
+                                );
                                 programmatic = Some(ProgrammaticDictation {
                                     id,
                                     owner_token,
                                     source,
                                     levels,
                                     audio: None,
+                                    remote,
                                     pressed_cold: release.press,
                                     last_level: Instant::now() - Duration::from_millis(30),
                                     lease_deadline: Instant::now() + LEASE,
@@ -487,6 +514,7 @@ pub fn listen(
                                 let _ = reply.send(Ok(ProgrammaticDictationStart {
                                     id,
                                     sample_rate: input.sample_rate(),
+                                    backend,
                                 }));
                             }
                             Err(error) => {
@@ -538,10 +566,10 @@ pub fn listen(
                             let _ = reply.send(result);
                             continue;
                         }
-                        let (source, finish) = if let Some(lost) =
+                        let (source, finish, remote) = if let Some(lost) =
                             programmatic_lost.take_if(|lost| lost.matches_owner(id, &owner_token))
                         {
-                            (lost.source, Finish::Transcribe(lost.clip))
+                            (lost.source, Finish::Transcribe(lost.clip), lost.remote)
                         } else if programmatic
                             .as_ref()
                             .is_some_and(|active| active.matches_owner(id, &owner_token))
@@ -569,7 +597,7 @@ pub fn listen(
                                 },
                                 finish => finish,
                             };
-                            (active.source, finish)
+                            (active.source, finish, active.remote)
                         } else {
                             let _ = reply.send(Err("dictation-not-active".into()));
                             continue;
@@ -577,12 +605,7 @@ pub fn listen(
                         match finish {
                             Finish::Transcribe(clip) => {
                                 let duration_ms = clip.duration_ms();
-                                match dictation_worker.transcribe(
-                                    clip,
-                                    TranscriptionTarget::Service,
-                                    ContextSnapshot::default(),
-                                    None,
-                                ) {
+                                match dictation_worker.transcribe_service(clip, remote) {
                                     Ok(job_id) => {
                                         programmatic_results.insert(
                                             job_id,
@@ -781,9 +804,21 @@ pub fn listen(
             input.request_selection(next_microphone_revision, microphone.as_deref());
             microphone_revision = next_microphone_revision;
         }
+        let remote_enabled = crate::app_settings::runtime_enabled();
+        let remote_turned_off = prev_remote_enabled && !remote_enabled;
+        if remote_enabled && !prev_remote_enabled {
+            dictation_worker.park();
+        }
+        prev_remote_enabled = remote_enabled;
         let (next_revision, selection) = crate::app_settings::transcription_selection();
-        if next_revision != transcription_revision && dictation_worker.reload(selection).is_ok() {
-            transcription_revision = next_revision;
+        // While remote dictates, keep the local engine parked and remember new selections.
+        if next_revision != transcription_revision || remote_turned_off {
+            if remote_enabled {
+                dictation_worker.set_parked_selection(selection);
+                transcription_revision = next_revision;
+            } else if dictation_worker.reload(selection).is_ok() {
+                transcription_revision = next_revision;
+            }
         }
         let hotkey_capture_suspended = crate::shortcut_pause::tick() || input.is_recovering();
         if hotkeys.suspend_when(hotkey_capture_suspended) {
@@ -979,6 +1014,7 @@ pub fn listen(
                 if action == HotkeyAction::CancelShortcut
                     && shortcut != Shortcut::Translate
                     && dictation_worker.started_by_shortcut()
+                    && !dictation_worker.remote_pinned()
                     && let Some(writer) = paste_lab.writer()
                 {
                     writer.cancel(&input, capture_at)?;
@@ -1187,30 +1223,6 @@ pub fn listen(
                         indicator,
                     )?;
                 }
-                DictationAudioEvent::CaptureDiscontinuity {
-                    was_recording,
-                    gap_ms,
-                    kept,
-                    ..
-                } => {
-                    if was_recording {
-                        programmatic_microphone_lost(
-                            programmatic.take(),
-                            kept,
-                            "mic-gap",
-                            &mut programmatic_lost,
-                            &mut programmatic_completions,
-                        );
-                        hotkeys.suspend_all();
-                        fail_capture(
-                            format!("Microphone audio was interrupted for {gap_ms} ms."),
-                            &dictation_worker,
-                            &input.device_name(),
-                            &mut events,
-                            indicator,
-                        )?;
-                    }
-                }
                 DictationAudioEvent::Reopened => {
                     let stand_in = crate::audio::take_backup_stand_in();
                     if !input.is_recording() {
@@ -1252,12 +1264,29 @@ pub fn listen(
                         release.capture,
                     )?;
                 }
-                DictationAudioEvent::Interrupted {
-                    was_recording,
-                    kept,
-                    keep_hotkey,
-                    ..
-                } => {
+                // The stream failed, or skipped longer than can be padded
+                // with silence (#4531) and carried on.
+                event @ (DictationAudioEvent::Interrupted { .. }
+                | DictationAudioEvent::CaptureDiscontinuity { .. }) => {
+                    let (was_recording, kept, keep_hotkey, gap_ms) = match event {
+                        DictationAudioEvent::Interrupted {
+                            was_recording,
+                            kept,
+                            keep_hotkey,
+                            ..
+                        } => (was_recording, kept, keep_hotkey, None),
+                        DictationAudioEvent::CaptureDiscontinuity {
+                            was_recording,
+                            kept,
+                            keep_hotkey,
+                            gap_ms,
+                            ..
+                        } => (was_recording, kept, keep_hotkey, Some(gap_ms)),
+                        _ => unreachable!(),
+                    };
+                    if gap_ms.is_some() && !was_recording {
+                        continue;
+                    }
                     if was_recording && keep_hotkey && kept.is_none() {
                         // The shortcut's finish already took the kept clip
                         // and submitted it; that capture is over.
@@ -1279,7 +1308,11 @@ pub fn listen(
                                 programmatic_microphone_lost(
                                     programmatic.take(),
                                     kept,
-                                    "mic-interrupted",
+                                    if gap_ms.is_some() {
+                                        "mic-gap"
+                                    } else {
+                                        "mic-interrupted"
+                                    },
                                     &mut programmatic_lost,
                                     &mut programmatic_completions,
                                 );
@@ -1290,6 +1323,12 @@ pub fn listen(
                             salvaged,
                             print,
                             raw,
+                            gap_ms.map_or_else(
+                                || "Microphone capture was interrupted; reconnecting.".into(),
+                                |gap_ms| {
+                                    format!("Microphone audio was interrupted for {gap_ms} ms.")
+                                },
+                            ),
                             &dictation_worker,
                             &input.device_name(),
                             &mut events,
@@ -1423,39 +1462,6 @@ fn report_capture_end(
     };
     indicator.send(indicator_event);
     emit_state(events, false, device)
-}
-
-fn emit_state(events: &mut EventLog, suppressed: bool, device: &str) -> Result<()> {
-    emit_voice_state(events, suppressed, false, device)
-}
-
-fn emit_engine_state(
-    events: &mut EventLog,
-    capturing: bool,
-    worker: &DictationWorker,
-    device: &str,
-) -> Result<()> {
-    emit_voice_state(events, capturing, worker.is_busy(), device)
-}
-
-fn emit_voice_state(
-    events: &mut EventLog,
-    capturing: bool,
-    transcribing: bool,
-    device: &str,
-) -> Result<()> {
-    events.emit(&VoiceEvent::State {
-        timestamp_ms: now_ms(),
-        state: if capturing {
-            VoiceState::Dictating
-        } else if transcribing {
-            VoiceState::Transcribing
-        } else {
-            VoiceState::Listening
-        },
-        device: device.into(),
-    })?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -2148,15 +2154,18 @@ mod tests {
     #[test]
     fn microphone_loss_keeps_a_programmatic_clip_for_finish() {
         let (levels, _levels) = std::sync::mpsc::sync_channel(1);
-        let active = |id: u64| ProgrammaticDictation {
-            id,
-            owner_token: format!("owner-{id}"),
-            source: "seer".into(),
-            levels: levels.clone(),
-            audio: None,
-            pressed_cold: false,
-            last_level: Instant::now(),
-            lease_deadline: Instant::now() + LEASE,
+        let active = |id: u64, remote: Option<crate::transcription::remote::RemoteCapture>| {
+            ProgrammaticDictation {
+                id,
+                owner_token: format!("owner-{id}"),
+                source: "seer".into(),
+                levels: levels.clone(),
+                audio: None,
+                remote,
+                pressed_cold: false,
+                last_level: Instant::now(),
+                lease_deadline: Instant::now() + LEASE,
+            }
         };
         let finished_error = |completions: &VecDeque<Completion>, id: u64| {
             completions
@@ -2172,7 +2181,10 @@ mod tests {
 
         // Audio delivered before the loss waits for the owner's finish.
         programmatic_microphone_lost(
-            Some(active(1)),
+            Some(active(
+                1,
+                Some(crate::transcription::remote::RemoteCapture::fixture()),
+            )),
             Some(DictationClip::for_test(vec![0.25; 16_000])),
             "mic-interrupted",
             &mut lost,
@@ -2181,11 +2193,15 @@ mod tests {
         let kept = lost.as_ref().expect("the clip is kept");
         assert!(kept.matches_owner(1, "owner-1"));
         assert_eq!(kept.clip.duration_ms(), 1_000);
+        assert!(
+            kept.remote.is_some(),
+            "the remote pin survives a lost microphone"
+        );
         assert!(completions.is_empty());
 
         // No audio: finish answers microphone-lost, and the kept clip stays.
         programmatic_microphone_lost(
-            Some(active(2)),
+            Some(active(2, None)),
             None,
             "mic-open-failed",
             &mut lost,
@@ -2199,7 +2215,7 @@ mod tests {
 
         // A later loss supersedes an unfinished kept clip.
         programmatic_microphone_lost(
-            Some(active(3)),
+            Some(active(3, None)),
             Some(DictationClip::for_test(vec![0.25; 1_600])),
             "mic-gap",
             &mut lost,
@@ -2329,6 +2345,7 @@ mod tests {
                 released_at,
                 FinishTail::After(Duration::ZERO),
                 true,
+                false,
                 |clip, salvaged| {
                     submitted.push((clip.duration_ms(), salvaged));
                     Ok(crate::parakeet::DictationJobId::for_test(1))

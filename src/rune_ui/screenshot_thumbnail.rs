@@ -38,6 +38,9 @@ use stack_host::pin_display;
 pub(crate) use stack_host::reconcile_stack;
 #[cfg(test)]
 mod stack_tests;
+mod swipe;
+#[cfg(test)]
+mod swipe_tests;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -198,6 +201,34 @@ impl Entry {
             .or(self.poster.as_ref())
             .unwrap_or(&self.shot.image)
     }
+
+    /// Whether the capture is durably saved, so dismissing the card keeps a
+    /// file (a lease only holds private sources on a durable movie card).
+    fn saved(&self) -> bool {
+        self.lease.is_none() || self.restorable_lease
+    }
+
+    /// The folder this capture is kept in, for dismissal copy.
+    fn saved_folder(&self, fallback: &str) -> String {
+        self.shot
+            .path
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .map(crate::rune_ui::controls::folder_label)
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
+    /// The dismiss button's tooltip: whether closing keeps a file, and where.
+    fn dismiss_help(&self, fallback_folder: &str) -> String {
+        if self.saved() {
+            crate::desktop::i18n::tr_fill(
+                "Dismiss · Kept in {}",
+                &self.saved_folder(fallback_folder),
+            )
+        } else {
+            crate::desktop::i18n::tr("Dismiss · Not saved").to_owned()
+        }
+    }
 }
 
 /// A card open in the editor: the editor draws its shot from where the
@@ -249,6 +280,8 @@ pub(crate) enum CardKey {
     Edit,
     /// Right-click: Open in Preview (macOS) or the default viewer.
     Preview,
+    /// Recording only: open the movie in the default player.
+    Play,
     Pin,
     /// ⌘W or Escape.
     Close,
@@ -265,9 +298,21 @@ pub(crate) struct Cards {
     /// Oldest first; the last is nearest the corner.
     cards: Vec<Entry>,
     layout: stack::Layout,
+    /// The corner and stack order the cards were last seated for, so a live
+    /// layout change reflows an open stack.
+    seated: Option<(
+        crate::app_settings::ScreenshotCorner,
+        crate::app_settings::ScreenshotStackOrder,
+    )>,
     /// Ask before moving a card's file to Trash, synced from the saved
     /// screenshot settings whenever the stack is positioned or reconciled.
     confirm_delete: bool,
+    /// The folder screenshots save to, for the dismiss tooltip when a card's
+    /// path has no parent.
+    save_folder: String,
+    /// Whether the one-time dismiss notice has shown, synced from the saved
+    /// screenshot settings.
+    dismiss_hint_shown: bool,
     #[cfg(target_os = "macos")]
     observer: Option<stack_host::DisplayObserver>,
     // The open editor can outlive an overflowed card.
@@ -275,7 +320,10 @@ pub(crate) struct Cards {
     focused: Option<u64>,
     menu: Option<u64>,
     file_drag: Option<u64>,
+    /// The file drag began on one of the card's buttons.
+    action_drag: bool,
     deletion: Option<stack_delete::Deletion>,
+    swipe: swipe::Swipe,
     /// The cards closed last, the newest last, at most [`RECENT`].
     closed: Vec<Entry>,
     /// The macOS display ID the stack is currently pinned to.
@@ -300,6 +348,12 @@ pub(crate) struct Cards {
     /// Stands in for the filesystem worker in tests: true leaves the deletion
     /// pending for `deleted`, false fails to start it.
     delete_with: Option<Box<dyn FnMut(u64) -> bool + Send>>,
+    /// Stands in for the installed live-text overlay in tests, capturing
+    /// first-dismiss notices without touching the settings on disk.
+    #[cfg(test)]
+    hint_notice_ready: bool,
+    #[cfg(test)]
+    hint_notices: Vec<String>,
 }
 
 impl Cards {
@@ -312,6 +366,7 @@ impl Cards {
             // Preserve the original right-aligned fixture coordinates.
             layout: stack::Layout {
                 corner: crate::app_settings::ScreenshotCorner::BottomRight,
+                order: crate::app_settings::ScreenshotStackOrder::NewestFirst,
                 area: None,
             },
             ..Self::default()
@@ -468,6 +523,7 @@ impl Cards {
         if self.focused == Some(id) {
             self.focused = None;
         }
+        self.swipe.clear_card(id);
         let card = self.cards.remove(at);
         self.publish_home();
         Some(card)
@@ -479,6 +535,7 @@ impl Cards {
     }
 
     fn drag_began(&mut self, id: u64, tx: &mut Tx) {
+        self.swipe.clear_card(id);
         self.file_drag = Some(id);
         tx.wake_after(Duration::ZERO);
     }
@@ -490,10 +547,43 @@ impl Cards {
         }
     }
 
+    /// Shows the one-time notice when a saved card is first dismissed by
+    /// hand, and remembers that it showed.
+    fn dismiss_hint(&mut self, id: u64) -> Option<String> {
+        if self.dismiss_hint_shown {
+            return None;
+        }
+        #[cfg(not(test))]
+        self.overlay.as_ref()?;
+        #[cfg(test)]
+        if self.overlay.is_none() && !self.hint_notice_ready {
+            return None;
+        }
+        let card = self.get(id)?;
+        if !card.saved() {
+            return None;
+        }
+        let message = crate::desktop::i18n::tr_fill(
+            "Saved in {} · also in History",
+            &card.saved_folder(&self.save_folder),
+        );
+        self.dismiss_hint_shown = true;
+        #[cfg(all(target_os = "macos", not(test)))]
+        crate::rune_ui::capture_capsule::toolbar::remember("dismiss hint", |settings| {
+            settings.dismiss_hint_shown = true;
+        });
+        Some(message)
+    }
+
     /// Closes card `id`: it leaves, and the cards above it move down.
     /// Restore Last Capture can bring it back.
     fn close(&mut self, id: u64, tx: &mut Tx) {
         if self.get(id).is_some() && !self.busy(id) {
+            if let Some(message) = self.dismiss_hint(id) {
+                #[cfg(test)]
+                self.hint_notices.push(message.clone());
+                crate::rune_ui::live_text::show_notice(message, Duration::from_secs(2));
+            }
             self.retire(id);
             tx.animated();
             tx.wake_after(Duration::ZERO);
@@ -530,6 +620,8 @@ impl Cards {
         match key {
             CardKey::Edit => self.open(id, tx),
             CardKey::Preview => files::open_in_preview(path),
+            CardKey::Play if recording => files::open_in_player(path),
+            CardKey::Play => {}
             CardKey::Close | CardKey::Keep => self.close(id, tx),
             CardKey::Copy => files::copy(
                 path,
@@ -541,7 +633,9 @@ impl Cards {
             CardKey::Reveal => files::reveal(&path),
             CardKey::Trash => self.ask_delete(id, tx),
             #[cfg(target_os = "macos")]
-            CardKey::Pin if !recording => crate::rune_ui::screenshot_pin::open(path),
+            CardKey::Pin if !recording => {
+                crate::rune_ui::screenshot_pin::open(path);
+            }
             CardKey::Pin => {}
         }
     }
@@ -615,6 +709,7 @@ impl Cards {
         if self.hovered == Some(id) {
             self.hover(None);
         }
+        self.swipe.clear_card(id);
         Some(from)
     }
 
@@ -664,6 +759,20 @@ fn lend(id: u64, lent: Lent) {
     tests::LENT.with(|lent_now| lent_now.borrow_mut().push((id, lent)));
 }
 
+/// Card `id`, open in the editor, is closed as its ✕ would close it, then
+/// handed back so a temporary file's claim is released (Labs › Close editor
+/// after copy). Safe from any thread.
+fn dismiss_lent(id: u64) {
+    if let Some(cards) = CARDS.get() {
+        cards.update(move |s, tx| {
+            s.close(id, tx);
+            s.lend(id, Lent::No, tx);
+        });
+    }
+    #[cfg(test)]
+    tests::DISMISSED.with(|dismissed| dismissed.borrow_mut().push(id));
+}
+
 /// Pushes late-arriving words to a matching recording card and the open editor.
 #[allow(dead_code)]
 pub(crate) fn update_recording_words(movie: &Path, words: Vec<editor::clip::Word>) {
@@ -699,11 +808,16 @@ fn card_size(_shot: &Shot) -> (f32, f32) {
 }
 
 fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
-    step(s, now, tx, crate::labs::screenshot_auto_close())
+    step(
+        s,
+        now,
+        tx,
+        crate::labs::capture() && crate::app_settings::screenshot_settings().auto_close,
+    )
 }
 
 /// One poll of the cards at `now`; `auto_close` is
-/// `labs::screenshot_auto_close`, read each poll so turning it off keeps
+/// `screenshot_settings().auto_close`, read each poll so turning it off keeps
 /// every card.
 fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
     s.now = now;
@@ -727,8 +841,20 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
             shutter::Phase::Waiting(until) => soonest(until),
         }
     }
+    match s.swipe.step(dt, reduced) {
+        swipe::Step::Idle => {}
+        swipe::Step::Moving => {
+            soonest(now);
+            flying = true;
+            changed = true;
+        }
+        swipe::Step::Landed => {
+            changed = true;
+        }
+    }
     let hovered = s.hovered;
     let deleting = s.deletion.map(|d| d.id);
+    let swipe = &s.swipe;
     let mut expired = Vec::new();
     let slots = s.slots();
     for (card, (_, slot)) in s.cards.iter_mut().zip(slots) {
@@ -778,11 +904,14 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         // pointer off it, no note on it, and not open in the editor.
         let waiting = auto_close
             && card.lent == Lent::No
+            && card.saved()
             && hovered != Some(card.id)
             && s.focused != Some(card.id)
             && deleting != Some(card.id)
             && s.menu != Some(card.id)
             && s.file_drag != Some(card.id)
+            && !swipe.active(card.id)
+            && swipe.offset(card.id).abs() == 0.0
             && card.note.is_none()
             && card.flight.resting();
         if waiting {

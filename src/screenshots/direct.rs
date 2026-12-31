@@ -106,7 +106,7 @@ fn take_matching_resume(resume: Resume) -> Option<Pending> {
 pub(super) fn resume_after_permission(resume: Resume) -> Option<bool> {
     if resume == Resume::Screenshot && SCREEN_AFTER_PERMISSION.swap(false, Ordering::AcqRel) {
         let delay = take_pending_delay();
-        if crate::labs::screenshots() && scrawl_capture::capture::screen_capture_usable(false) {
+        if crate::labs::capture() && scrawl_capture::capture::screen_capture_usable(false) {
             return Some(capture_screen_with_delay(delay));
         }
         return None;
@@ -124,7 +124,7 @@ pub(super) fn resume_after_permission(resume: Resume) -> Option<bool> {
             }
         }
         Purpose::Shot | Purpose::Text => {
-            if !crate::labs::screenshots() {
+            if !crate::labs::capture() {
                 return None;
             }
         }
@@ -162,10 +162,10 @@ fn apply_direct(purpose: Purpose, mode: Option<RecordKind>) -> Option<bool> {
 /// without its toolbar. Safe from any thread; true when a picker is pending or
 /// showing.
 pub(super) fn open_area() -> bool {
-    if !crate::labs::screenshots() || OVERLAYS.get().is_none() {
+    if !crate::labs::capture() || OVERLAYS.get().is_none() {
         return false;
     }
-    timer::cancel();
+    timer::abort();
     invalidate();
     if let Some(opened) = apply_direct(Purpose::Shot, Some(RecordKind::Area)) {
         return opened;
@@ -177,10 +177,10 @@ pub(super) fn open_area() -> bool {
 /// a window without its toolbar. Safe from any thread; true when a window
 /// picker is pending or showing.
 pub(super) fn open_window() -> bool {
-    if !crate::labs::screenshots() || OVERLAYS.get().is_none() {
+    if !crate::labs::capture() || OVERLAYS.get().is_none() {
         return false;
     }
-    timer::cancel();
+    timer::abort();
     invalidate();
     if let Some(opened) = apply_direct(Purpose::Shot, Some(RecordKind::Window)) {
         return opened;
@@ -191,10 +191,10 @@ pub(super) fn open_window() -> bool {
 /// Opens the direct Copy text picker, or switches an open still picker to it
 /// without its toolbar. Keeps the current scope when switching an open picker.
 pub(super) fn open_text() -> bool {
-    if !crate::labs::screenshots() || OVERLAYS.get().is_none() {
+    if !crate::labs::capture() || OVERLAYS.get().is_none() {
         return false;
     }
-    timer::cancel();
+    timer::abort();
     invalidate();
     if let Some(opened) = apply_direct(Purpose::Text, None) {
         return opened;
@@ -215,16 +215,16 @@ pub(super) fn capture_screen() -> bool {
 }
 
 fn capture_screen_with_delay(delay: Option<u32>) -> bool {
-    if !crate::labs::screenshots() || OVERLAYS.get().is_none() {
+    if !crate::labs::capture() || OVERLAYS.get().is_none() {
         return false;
     }
-    timer::cancel();
+    timer::abort();
     let _ = super::cancel_active();
     let request = next_screen_request();
     let at = scrawl_capture::screens::pointer().unwrap_or_default();
     let target = CaptureTarget::Display { at };
     let complete = move |allowed: bool, _fast_path: bool| {
-        if SCREEN_REQUEST.load(Ordering::Acquire) != request || !crate::labs::screenshots() {
+        if SCREEN_REQUEST.load(Ordering::Acquire) != request || !crate::labs::capture() {
             return;
         }
         if !allowed {
@@ -271,10 +271,10 @@ fn shoot_screen(target: CaptureTarget, delay: Option<u32>) {
 
 /// Toggles the screenshot history overlay, closing any picker first.
 pub(super) fn toggle_history() {
-    if !crate::labs::screenshots() {
+    if !crate::labs::capture() {
         return;
     }
-    timer::cancel();
+    timer::abort();
     invalidate();
     let _ = super::cancel_active();
     crate::rune_ui::screenshot_history::toggle();
