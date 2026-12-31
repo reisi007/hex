@@ -87,8 +87,12 @@ test("every generated page carries the shared header and footer exactly once", (
   expect(ANNOTATE.split('class="anomaly-github"').length - 1).toBe(1)
   expect(ANNOTATE).toContain('<a href="/hex/annotate/" aria-current="page">Annotate</a>')
   // Three-tab switch, in order, on Dictation, Meetings and Annotate: one current tab, one Annotate link in the header.
+  const homeBase = import.meta.env.BASE_URL
+  const homeCurrent = homeBase === undefined
+    ? '<a aria-current="page">Dictation</a>'
+    : `<a href="${homeBase}" aria-current="page">Dictation</a>`
   for (const [path, at, html, current] of [
-    ["/hex/", "dictation", HOME, '<a aria-current="page">Dictation</a>'],
+    ["/hex/", "dictation", HOME, homeCurrent],
     ["/hex/meetings/", "meetings", MEETINGS, '<a href="/hex/meetings/" aria-current="page">Meetings</a>'],
     ["/hex/annotate/", "annotate", ANNOTATE, '<a href="/hex/annotate/" aria-current="page">Annotate</a>'],
   ] as const) {
@@ -102,7 +106,9 @@ test("every generated page carries the shared header and footer exactly once", (
       expect(nav).toMatch(/<a href="\/hex\/annotate\/"(?: aria-current="page")?>Annotate<\/a>/)
       expect(nav.match(/href="\/hex\/annotate\/"/g)?.length).toBe(1)
     } else {
-      // The dev/test render has no Vite BASE_URL; the source names the same three pages under it.
+      // The test runtime may supply a base URL; check both the rendered links and their Vite source.
+      expect(nav).toContain(`<a href="${homeBase}meetings/">Meetings</a>`)
+      expect(nav).toContain(`<a href="${homeBase}annotate/">Annotate</a>`)
       const app = read("./src/App.tsx")
       expect(app).toContain('<a href={import.meta.env.BASE_URL} aria-current="page">')
       expect(app).toContain("href={`${import.meta.env.BASE_URL}meetings/`}>Meetings</a>")
