@@ -447,8 +447,11 @@ mod tests {
         let manifest = expired.join("scrawl.json");
         let mtime = fs::symlink_metadata(&manifest).unwrap().modified().unwrap();
         // Overwrite with the same mtime: a cached rescan reuses its previous read.
+        // A writable handle is needed to set the timestamp on Windows.
         fs::write(&manifest, b"not-json").unwrap();
-        fs::File::open(&manifest)
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest)
             .unwrap()
             .set_modified(mtime)
             .unwrap();
@@ -460,7 +463,9 @@ mod tests {
 
         // Advancing mtime triggers a fresh read.
         write(&tmp, "expired.scrawl", now - 5_000, "");
-        fs::File::open(&manifest)
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&manifest)
             .unwrap()
             .set_modified(mtime + Duration::from_secs(2))
             .unwrap();
