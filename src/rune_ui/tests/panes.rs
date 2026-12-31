@@ -3017,8 +3017,8 @@ fn hud_lab_tunes_dot_scope() {
 fn hud_lab_picks_dot_scope_processing_placement_and_level() {
     use crate::rune_hud::dot_scope::{Placement, Processing};
     let mut rt = runtime("mac-hud-lab", true, PANE_SIZE);
-    tap(&mut rt, "dot-processing/segments/segment2");
-    tap(&mut rt, "dot-placement/segments/segment2");
+    tap(&mut rt, "dot-processing-control/segment2");
+    tap(&mut rt, "dot-placement-control/segment2");
     tap(&mut rt, "dot-auto-level");
     tap(&mut rt, "dot-pretend-notch");
     let Some(PlatformRequest::TuneHud(lab)) = asked(&rt).last().cloned() else {

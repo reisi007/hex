@@ -788,7 +788,7 @@ mod tests {
         assert_eq!(feature.oses(), &[Os::Macos]);
         assert_eq!(feature.added(), 20261218);
         assert!(!feature.on(&AppSettings::default()));
-        assert!(feature.on_this_os());
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
         assert_eq!(Feature::from_name("meeting-import-cli"), Some(feature));
         assert_eq!(
             Feature::for_settings_key("labs.meeting_import_cli"),
