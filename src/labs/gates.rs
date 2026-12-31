@@ -55,8 +55,8 @@ pub fn meeting_pause() -> bool {
     feature_on(Feature::MeetingPause)
 }
 
-/// `hex meetings import` hands an audio file to the running Hex (macOS; read
-/// when the command arrives).
+/// `hex meetings import` hands an audio file to the running Hex (macOS only;
+/// read when the command arrives).
 pub fn meeting_import_cli() -> bool {
     feature_on(Feature::MeetingImportCli)
 }

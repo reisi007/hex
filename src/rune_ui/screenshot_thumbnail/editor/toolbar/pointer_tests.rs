@@ -559,7 +559,7 @@ fn style_changes_never_shift_neighboring_controls() {
     };
     let text_keys = [Picker::Color.key(), Picker::Font.key(), Picker::Text.key()];
     let text_baseline: Vec<[f32; 4]> = text_keys.iter().map(|key| rect(&rt, key)).collect();
-    set_active_style(&mut rt, style.clone());
+    set_active_style(&mut rt, style);
     for (key, expected) in text_keys.iter().zip(&text_baseline) {
         assert_eq!(&rect(&rt, key), expected, "Font 10 shifted {key}");
     }

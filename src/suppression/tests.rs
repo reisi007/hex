@@ -889,6 +889,51 @@ fn a_blacklisted_app_lets_dictation_keys_through_but_keeps_other_shortcuts() {
     assert!(suppression.process_all(release(47), bindings, true, false, true));
 }
 
+/// Labs › Dictation blacklist, suppression side: a start in a listed app
+/// passes untouched, but the finishing press of a capture already recording
+/// is masked there too. The caller folds both reads into the one exclusion
+/// flag through `start_held_back_when`, as the tap does with its cached
+/// reads, so the press and its release (and a repeat) stay Hex's.
+#[test]
+fn a_blacklisted_finish_press_is_masked_while_a_start_passes() {
+    use crate::app_blacklist::start_held_back_when;
+
+    let keyed = |code| RuntimeHotkey {
+        modifiers: crate::app_settings::modifiers_from_flags(0),
+        key_code: Some(code),
+    };
+    let bindings = RuntimeHotkeys {
+        dictation: keyed(96),
+        ..RuntimeHotkeys::default()
+    };
+    let press = InputEvent::Key {
+        code: 96,
+        down: true,
+        flags: 0,
+    };
+    let release = InputEvent::Key {
+        code: 96,
+        down: false,
+        flags: 0,
+    };
+
+    // Blacklisted and idle: the start is excluded and reaches the app.
+    let exclude_start = start_held_back_when(true, false);
+    assert!(exclude_start);
+    let mut suppression = ShortcutSuppression::default();
+    assert!(!suppression.process_all(press, bindings, true, false, exclude_start));
+    assert!(!suppression.process_all(release, bindings, true, false, exclude_start));
+
+    // Blacklisted but recording: the finishing press is not excluded, so
+    // the tap masks the press, its repeat, and its release.
+    let exclude_finish = start_held_back_when(true, true);
+    assert!(!exclude_finish);
+    let mut suppression = ShortcutSuppression::default();
+    assert!(suppression.process_all(press, bindings, true, false, exclude_finish));
+    assert!(suppression.process_all(press, bindings, true, false, exclude_finish));
+    assert!(suppression.process_all(release, bindings, true, false, exclude_finish));
+}
+
 const NO_FLAGS: u64 = 0;
 
 fn capture_time() -> CaptureInstant {

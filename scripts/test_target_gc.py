@@ -764,6 +764,43 @@ class TargetGCTests(unittest.TestCase):
             self.assertEqual(result.freed_bytes, MIB)
             self.assertFalse(artifact.exists())
 
+    def test_case_variant_alias_of_checkout_or_its_ancestor_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "Workspace"
+            repo = workspace / "Checkout"
+            make_cargo_target(workspace)
+            make_cargo_target(repo)
+            source = repo / "src" / "main.rs"
+            make_file(source, MIB, 3 * DAY)
+            target = repo / "target"
+            make_cargo_target(target)
+
+            # The ordinary descendant target is still accepted as spelled.
+            self.assertTrue(gc_mod.is_safe_target(str(target), str(repo)))
+
+            variant_workspace = root / "workspace"
+            try:
+                same_dir = os.stat(variant_workspace).st_ino == os.stat(workspace).st_ino
+            except OSError:
+                same_dir = False
+            if not same_dir:
+                self.skipTest("case-sensitive filesystem: no alias to refuse")
+            variant_repo = workspace / "checkout"
+            self.assertFalse(
+                gc_mod.is_safe_target(str(variant_workspace), str(repo)),
+                "a case-variant ancestor alias must not hide the checkout",
+            )
+            self.assertFalse(
+                gc_mod.is_safe_target(str(variant_repo), str(repo)),
+                "a case-variant spelling of the checkout root is still the root",
+            )
+            # A legitimate target spelled with a variant case stays accepted:
+            # identity, not spelling, decides containment both ways.
+            variant_target = root / "workspace" / "checkout" / "TARGET"
+            self.assertTrue(gc_mod.is_safe_target(str(variant_target), str(repo)))
+            self.assertTrue(source.exists())
+
     def test_unsafe_target_and_symlinks_are_untouched(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "target"

@@ -4045,16 +4045,21 @@ fn labs_groups_follow_each_os() {
         (
             "windows-labs",
             &["terminal-paste", "app-blacklist"],
-            &["mouse-shortcuts", "microphone-key"],
+            &["mouse-shortcuts", "microphone-key", "meeting-import-cli"],
         ),
         (
             "linux-labs",
             &["section-key", "app-blacklist"],
-            &["terminal-paste", "microphone-key"],
+            &["terminal-paste", "microphone-key", "meeting-import-cli"],
         ),
         (
             "mac-labs",
-            &["section-key", "mouse-shortcuts", "microphone-key"],
+            &[
+                "section-key",
+                "mouse-shortcuts",
+                "microphone-key",
+                "meeting-import-cli",
+            ],
             &["terminal-paste"],
         ),
     ];

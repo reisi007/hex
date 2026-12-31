@@ -23,14 +23,21 @@ clang -std=c11 -O2 -Wall -Wextra -Werror \
   "$SRC_DIR/HexMicrophoneDriver.c" \
   -o "$BUNDLE_DIR/Contents/MacOS/HexMicrophoneDriver"
 
-SIGN_ID="${HEX_CODESIGN_IDENTITY:-}"
-if [[ -z "$SIGN_ID" && -n "${HEX_TEAM_ID:-}" ]]; then
-  SIGN_ID="$(security find-identity -v -p codesigning | awk -F'"' -v team="$HEX_TEAM_ID" '$2 ~ "^Developer ID Application: .*\\(" team "\\)$" { print $2; exit }')"
-fi
-if [[ -n "$SIGN_ID" ]]; then
-  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$BUNDLE_DIR"
+if [[ "${HEX_LOCAL_BUILD:-}" = 1 && -n "${HEX_LOCAL_CODESIGN_IDENTITY:-}" ]]; then
+  # The local-build path build-app.sh signs the app and helper with: the
+  # explicitly configured local identity, no timestamp or hardened runtime
+  # (a teamless, e.g. self-signed, certificate cannot satisfy either).
+  codesign --force --sign "$HEX_LOCAL_CODESIGN_IDENTITY" "$BUNDLE_DIR"
 else
-  codesign --force --sign - "$BUNDLE_DIR"
+  SIGN_ID="${HEX_CODESIGN_IDENTITY:-}"
+  if [[ -z "$SIGN_ID" && -n "${HEX_TEAM_ID:-}" ]]; then
+    SIGN_ID="$(security find-identity -v -p codesigning | awk -F'"' -v team="$HEX_TEAM_ID" '$2 ~ "^Developer ID Application: .*\\(" team "\\)$" { print $2; exit }')"
+  fi
+  if [[ -n "$SIGN_ID" ]]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$BUNDLE_DIR"
+  else
+    codesign --force --sign - "$BUNDLE_DIR"
+  fi
 fi
 
 if [[ "${HEX_SKIP_INSTALL_SCRIPT:-0}" != "1" ]]; then

@@ -508,8 +508,8 @@ the model doesn't take (`invalid-value`) or a model that isn't installed
 (`no-previous-transcript`). There is no model override: another model would
 need a second copy in memory beside dictation's.
 
-`meetings import <file> [--title T] [--started-at TIME]` (Labs › Import audio
-from the command line, `labs.meeting_import_cli`, macOS) hands a WAV, M4A,
+`meetings import <file> [--title T] [--started-at TIME]` (macOS only; Labs ›
+Import audio from the command line, `labs.meeting_import_cli`) hands a WAV, M4A,
 MP3, AIFF, or CAF file to the running Hex, which imports it exactly as
 Meetings › Import audio… does: decoded, transcribed on the selected speech
 model, then summarized and exported to Markdown like any meeting. The CLI

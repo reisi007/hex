@@ -561,6 +561,15 @@ pub(crate) struct HudStartSpec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+// Constructed only by the macOS capture controller and bridge; other OSes'
+// test builds match on these but never build them.
+#[cfg_attr(
+    not(all(target_os = "macos", hex_capture)),
+    allow(
+        dead_code,
+        reason = "commands constructed only on macOS capture builds"
+    )
+)]
 pub(crate) enum HudCommandBody {
     Preview(HudPreviewConfig),
     StopPreview,
@@ -625,6 +634,12 @@ pub(crate) struct HudPending {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+// Produced only by the macOS capture worker; other OSes' test builds match
+// on these but never build them.
+#[cfg_attr(
+    not(all(target_os = "macos", hex_capture)),
+    allow(dead_code, reason = "acks produced only on macOS capture builds")
+)]
 pub(crate) enum HudAckBody {
     Preview,
     PreviewStopped,

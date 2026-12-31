@@ -1394,7 +1394,7 @@ mod tests {
                 let first = render([255, 0, 0], hard, soft);
                 let second = render([0, 255, 0], hard, soft);
                 assert_eq!(first, second, "{hard:?} then {soft:?}");
-                assert!(first.chunks_exact(4).all(|pixel| pixel[3] == 255));
+                assert!(first.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
             }
         }
     }

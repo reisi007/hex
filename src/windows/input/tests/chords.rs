@@ -407,7 +407,8 @@ fn inhibiting_shortcuts_forgets_every_held_key() {
 
 /// Labs › Dictation blacklist: a modifier-only start in a listed app passes
 /// untouched and unmasked and starts nothing, while the finishing press of
-/// a locked capture reaches the listener from a listed app too. The cache
+/// a locked capture reaches the listener from a listed app too and its
+/// release stays masked, so the app never reads a lone Alt tap. The cache
 /// is put back before any assert. Nextest runs this test in its own
 /// process, and `state_lock` still serializes threaded runs.
 #[test]
@@ -430,6 +431,8 @@ fn a_blacklisted_start_passes_untouched_but_a_finish_still_fires() {
     crate::app_blacklist::set_blacklisted_for_test(true);
     rig.down(VK_LMENU);
     let finished = rig.next();
+    let finish_released = rig.up(VK_LMENU);
+    let after_finish_release = rig.next();
     crate::app_blacklist::set_blacklisted_for_test(false);
 
     assert_eq!(pressed, Disposition::Pass);
@@ -442,6 +445,13 @@ fn a_blacklisted_start_passes_untouched_but_a_finish_still_fires() {
         Some(HotkeyAction::Finish),
         "the finishing press fires while recording"
     );
+    assert_eq!(
+        finish_released,
+        Disposition::Mask,
+        "the finishing press's release is masked even in a listed app"
+    );
+    assert_eq!(after_finish_release, None);
+    drop(rig);
 }
 
 /// Labs › Share shortcut passes Dictate without processing's key on to the

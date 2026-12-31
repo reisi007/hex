@@ -34,8 +34,10 @@ SAFETY (fail-closed)
 --------------------
 - The resolved target must be a real (non-symlinked) directory carrying Cargo's
   CACHEDIR.TAG signature and a debug/ or release/ directory; it must not be
-  the checkout root or an ancestor of it. This accepts custom CARGO_TARGET_DIR
-  values while refusing arbitrary data directories and symlinked roots.
+  the checkout root or an ancestor of it, compared by directory identity so a
+  case-variant spelling on a case-insensitive filesystem cannot disguise it.
+  This accepts custom CARGO_TARGET_DIR values while refusing arbitrary data
+  directories and symlinked roots.
 - Only regular files whose every link's mtime is at least --min-age-days old
   are evicted, oldest mtime first, whole inode groups only. Cargo rebuilds
   missing artefacts or incremental pieces.
@@ -169,6 +171,24 @@ def is_cargo_target_dir(root: str) -> bool:
     return False
 
 
+def _directory_identity(path: str) -> tuple[int, int] | None:
+    """(device, inode) for a directory path, or None when it cannot be read.
+
+    Spelling is not identity: on a case-insensitive filesystem the same
+    directory answers to a differently-cased path whose string still differs
+    after realpath, and a symlinked ancestor resolves to a canonical spelling
+    that need not match the checkout's. Zero inodes (some Windows volumes)
+    carry no identity, so they read as unavailable rather than equal.
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if not st.st_ino:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 def is_safe_target(target: str, repo_root: str) -> bool:
     """Fail-closed: only real, non-reparse Cargo output directories."""
     target_abs = os.path.abspath(target)
@@ -176,11 +196,28 @@ def is_safe_target(target: str, repo_root: str) -> bool:
         return False  # never traverse a symlinked or junction root
     root_real = os.path.realpath(repo_root)
     target_real = os.path.realpath(target_abs)
-    if target_real == root_real:
+    # The checkout root and its ancestors are refused by directory identity,
+    # not spelling, so a case-variant alias on a case-insensitive filesystem
+    # (or a canonical path through a symlinked ancestor) cannot disguise the
+    # checkout as a cargo target containing it. An ancestor whose identity
+    # cannot be read refuses the run: separation must be provable.
+    target_id = _directory_identity(target_real)
+    if target_id is None:
         return False
+    current = root_real
+    while True:
+        current_id = _directory_identity(current)
+        if current_id is None:
+            return False
+        if current_id == target_id:
+            return False  # the checkout root or one of its ancestors
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
     try:
         if os.path.commonpath([target_real, root_real]) == target_real:
-            return False  # ancestor of the checkout
+            return False  # ancestor spelled identically (e.g. a bind mount)
     except ValueError:  # different drives on Windows
         pass
     try:

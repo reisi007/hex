@@ -752,8 +752,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
         if caps.meeting_speaker_names {
             rows.push(row(Feature::SpeakerVoiceNames, None));
         }
-        // Only macOS decodes imported audio.
-        if caps.meeting_import {
+        // The CLI import path is handled by macOS's native bridge; the
+        // meeting_import capability separately gates the Import audio… button.
+        if caps.os == super::platform::Os::Macos && caps.meeting_import {
             rows.push(row(Feature::MeetingImportCli, None));
         }
     }
@@ -1451,6 +1452,25 @@ fn keep_microphone_open_for(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
 mod tests {
     use super::*;
     use crate::transcription::models::{CustomModelId, TranscriptionModelId};
+
+    #[test]
+    fn meeting_import_cli_row_is_macos_only() {
+        let mut ui = Ui::with(
+            crate::app_settings::AppSettings::default(),
+            super::super::Service::Fixture(Vec::new()),
+        );
+        for (caps, expected) in [
+            (super::super::platform::Capabilities::MACOS, true),
+            (super::super::platform::Capabilities::LINUX, false),
+            (super::super::platform::Capabilities::WINDOWS, false),
+        ] {
+            ui.platform.caps = caps;
+            let shown = rows(&ui)
+                .iter()
+                .any(|row| row.lab == Lab::Feature(Feature::MeetingImportCli));
+            assert_eq!(shown, expected, "{:?}", caps.os);
+        }
+    }
 
     fn custom_model() -> TranscriptionModelId {
         TranscriptionModelId::Custom(

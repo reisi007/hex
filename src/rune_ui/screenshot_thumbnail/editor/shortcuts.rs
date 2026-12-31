@@ -538,7 +538,7 @@ mod tests {
             &mut Tx::default()
         ));
         assert!(!editor.note_open());
-        let Some(Mark::Ink(arrow)) = editor.marks.get(0) else {
+        let Some(Mark::Ink(arrow)) = editor.marks.first() else {
             panic!("expected the arrow");
         };
         assert_eq!(arrow.comment, "b");

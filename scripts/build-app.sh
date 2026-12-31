@@ -7,11 +7,19 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 # name and bundle ID so it installs beside the released Hex and never
 # touches its permissions; it never checks for updates.
 # HEX_LOCAL_BUILD=1 marks a build made from a checkout for its owner's own
-# machine (Developer ID signed as usual): it shows "Local build · updates off"
-# with its commit and never checks for or offers updates.
+# machine: it shows "Local build · updates off" with its commit and never
+# checks for or offers updates. Signed with the Developer ID as usual,
+# unless HEX_LOCAL_CODESIGN_IDENTITY names a local identity (any identity
+# the owner's keychain holds, e.g. a self-signed certificate): that path
+# needs no team, signs app, helper, and driver without a timestamp or the
+# hardened runtime, and stays stable across rebuilds while the same
+# certificate is configured, so TCC grants hold. The local name is read
+# only here and only with HEX_LOCAL_BUILD=1; every other path keeps strict
+# Developer ID validation (HEX_CODESIGN_IDENTITY, macos-signing.sh).
 # HEX_RELEASE_UNSIGNED=1 builds the release app (Hex, anomaly.hex) ad-hoc
 # signed: the Release workflow's build job, which holds no credentials. Its
 # sign-macos job signs it with the Developer ID (.github/release/sign-macos.sh).
+local_signing=0
 if [ "${HEX_RELEASE_UNSIGNED:-}" = 1 ]; then
   team_id=
   identity=-
@@ -22,6 +30,15 @@ elif [ "${HEX_TEST_BUILD:-}" = 1 ]; then
   identity=-
   app_name="Hex Test"
   bundle_id=anomaly.hex.test
+elif local_identity=$(hex_local_codesign_identity); then
+  # An explicitly configured local identity only: no team is required and
+  # no Developer ID shape is imposed (see the header). Configured nowhere
+  # else, so it cannot reach the release, service, or notarize paths.
+  team_id=
+  identity=$local_identity
+  local_signing=1
+  app_name=Hex
+  bundle_id=anomaly.hex
 else
   team_id=${HEX_TEAM_ID:?Set HEX_TEAM_ID to the Apple Developer signing team}
   identity=$(hex_codesign_identity "$team_id")
@@ -45,6 +62,11 @@ executable="$bundle/Contents/MacOS/$executable_name"
 sign() {
   if [ "$identity" = - ]; then
     codesign --force --sign - "$@"
+  elif [ "$local_signing" = 1 ]; then
+    # A teamless local (e.g. self-signed) identity: no secure timestamp and
+    # no hardened runtime, which such a certificate cannot satisfy. The
+    # configured identity itself is the stable signer across rebuilds.
+    codesign --force --sign "$identity" "$@"
   else
     codesign --force --timestamp --options runtime --sign "$identity" "$@"
   fi
@@ -77,7 +99,13 @@ cp "$root/target/release/hex" "$executable"
 cp "$root/target/release/scrawl-helper" "$bundle/Contents/MacOS/scrawl-helper"
 cp "$root/app/Info.plist" "$bundle/Contents/Info.plist"
 cp "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$bundle/Contents/Resources/"
-HEX_VERSION="$version" HEX_BUILD_NUMBER="$build_number" HEX_TEAM_ID="$team_id" HEX_CODESIGN_IDENTITY="${identity#-}" HEX_SKIP_INSTALL_SCRIPT=1 \
+# The driver signs with the same identity as the app and helper: the local
+# pair travels only on the local path, so a configured local identity is
+# never visible to the strict Developer ID signing below it.
+driver_local_identity=
+[ "$local_signing" = 1 ] && driver_local_identity=$identity
+HEX_VERSION="$version" HEX_BUILD_NUMBER="$build_number" HEX_TEAM_ID="$team_id" HEX_CODESIGN_IDENTITY="${identity#-}" \
+  HEX_LOCAL_BUILD="${HEX_LOCAL_BUILD:-}" HEX_LOCAL_CODESIGN_IDENTITY="$driver_local_identity" HEX_SKIP_INSTALL_SCRIPT=1 \
   "$root/scripts/build-hex-microphone-driver.sh" "$bundle/Contents/Library" >&2
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$bundle/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$bundle/Contents/Info.plist"

@@ -960,7 +960,9 @@ unsafe extern "C" fn event_callback(
         hotkeys,
         delivered,
         policy.takes_escape(),
-        crate::app_blacklist::blacklisted(),
+        // Only a start is excluded while blacklisted: the finishing press
+        // of a capture already recording stays masked (see process_all).
+        crate::app_blacklist::start_held_back(crate::app_blacklist::dictation_recording()),
     );
     drop(suppression);
     context.activity.observe(input, suppress);
@@ -1346,18 +1348,22 @@ impl ShortcutSuppression {
     /// leaves set only while a recording runs. `hotkeys.cancel_any_mode` also
     /// claims the cancel key by its key alone, for a held capture whose
     /// trigger's modifiers are still down. While the app in front is on
-    /// Labs › Dictation blacklist's list (`dictation_blacklisted`), its
-    /// dictation bindings are excluded, so a key-code dictation shortcut
-    /// reaches the app untouched while every other binding still suppresses.
+    /// Labs › Dictation blacklist's list and no capture records, the caller
+    /// passes `exclude_dictation_bindings` set (its start-held-back read):
+    /// dictation bindings are then excluded, so a key-code dictation
+    /// shortcut reaches the app untouched while every other binding still
+    /// suppresses. A capture already recording clears it, so the finishing
+    /// press of a locked or toggled dictation is masked in a blacklisted
+    /// app too, exactly as everywhere else; only starts pass through.
     fn process_all(
         &mut self,
         input: InputEvent,
         hotkeys: RuntimeHotkeys,
         delivered: bool,
         takes_escape: bool,
-        dictation_blacklisted: bool,
+        exclude_dictation_bindings: bool,
     ) -> bool {
-        let bindings = if dictation_blacklisted {
+        let bindings = if exclude_dictation_bindings {
             hotkeys.all_without_dictation()
         } else {
             hotkeys.all()

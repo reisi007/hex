@@ -776,6 +776,26 @@ mod tests {
         );
     }
 
+    /// The CLI import route is implemented by the macOS host only. Keep the
+    /// lab macOS-only and off by default; its saved setting still gates it.
+    #[test]
+    fn meeting_import_cli_is_a_macos_meetings_lab_for_everyone_off_by_default() {
+        let feature = Feature::MeetingImportCli;
+        assert_eq!(feature.name(), "meeting-import-cli");
+        assert_eq!(feature.settings_key(), "labs.meeting_import_cli");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261218);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(Feature::from_name("meeting-import-cli"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.meeting_import_cli"),
+            Some(feature)
+        );
+    }
+
     #[test]
     fn speaker_diarization_is_a_meetings_lab_for_everyone_on_every_os_off_by_default() {
         let feature = Feature::SpeakerDiarization;
@@ -1386,7 +1406,7 @@ mod tests {
         assert!(!feature.on(&AppSettings::default()));
         assert_eq!(Feature::from_name("capture"), Some(feature));
         assert_eq!(Feature::for_settings_key("labs.capture"), Some(feature));
-        assert_eq!(feature.extra_settings_keys().len(), 50);
+        assert_eq!(feature.extra_settings_keys().len(), 51);
         for key in feature.extra_settings_keys() {
             assert_eq!(Feature::for_settings_key(key), Some(feature), "{key}");
         }

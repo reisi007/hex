@@ -143,7 +143,13 @@ fn capture_rows(s: &Sources, now: u64, cache: &mut MarkedCache) -> FileRows {
 
 #[cfg(test)]
 fn capture_rows_from(s: &Sources, now: u64, indexed: Vec<saved::CaptureEntry>) -> FileRows {
-    capture_rows_cached(s, now, indexed, &mut MarkedCache::default())
+    // Off macOS MarkedCache is a unit struct, where `MarkedCache` itself is
+    // the value; on macOS it is a HashMap alias needing its default.
+    #[cfg(not(target_os = "macos"))]
+    let cache = &mut MarkedCache;
+    #[cfg(target_os = "macos")]
+    let cache = &mut MarkedCache::default();
+    capture_rows_cached(s, now, indexed, cache)
 }
 
 fn capture_rows_cached(

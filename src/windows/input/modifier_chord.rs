@@ -57,6 +57,15 @@ impl CallbackState {
                     .press(self.double_tap_enabled, self.double_tap_only, time)
             {
                 self.dirty = true;
+                // The finishing press ends the capture, so by the mask
+                // check below a blacklisted app would read as a held-back
+                // start and the release would pass as a lone Alt/Windows
+                // tap. This press was Hex's finish, so arm the mask here,
+                // as the keyed trigger path does: only a shared shortcut
+                // leaves its release to the app.
+                if !self.share_trigger && self.binding.masks_release() {
+                    self.mask_release = true;
+                }
                 send_event(self, action, time);
             }
         } else if self.capture.is_down()

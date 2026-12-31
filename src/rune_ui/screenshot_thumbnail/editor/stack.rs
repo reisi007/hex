@@ -110,9 +110,10 @@ mod tests {
     use crate::rune_ui::screenshot_thumbnail::editor::style::Style;
 
     fn editor_with(marks: Vec<Mark>) -> Editor {
-        let mut editor = Editor::default();
-        editor.marks = marks;
-        editor
+        Editor {
+            marks,
+            ..Editor::default()
+        }
     }
 
     fn ink(tool: Tool, points: &[[f32; 2]]) -> Mark {
